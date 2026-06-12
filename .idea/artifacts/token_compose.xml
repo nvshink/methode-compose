@@ -1,0 +1,8 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="token-compose">
+    <output-path>$PROJECT_DIR$/library/token-compose/build/libs</output-path>
+    <root id="archive" name="token-compose.jar">
+      <element id="module-output" name="methode-compose.library.token-compose.androidMain" />
+    </root>
+  </artifact>
+</component>

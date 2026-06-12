@@ -1,0 +1,6 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="document-storage-file">
+    <output-path>$PROJECT_DIR$/library/document-storage-file/build/libs</output-path>
+    <root id="archive" name="document-storage-file.jar" />
+  </artifact>
+</component>

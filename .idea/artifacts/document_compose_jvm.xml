@@ -1,0 +1,8 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="document-compose-jvm">
+    <output-path>$PROJECT_DIR$/library/document-compose/build/libs</output-path>
+    <root id="archive" name="document-compose-jvm.jar">
+      <element id="module-output" name="methode-compose.library.document-compose.jvmMain" />
+    </root>
+  </artifact>
+</component>

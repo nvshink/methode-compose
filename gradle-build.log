@@ -1,0 +1,185 @@
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by net.rubygrapefruit.platform.internal.NativeLibraryLoader in an unnamed module (file:/C:/Users/lodle/.gradle/wrapper/dists/gradle-9.3.1-bin/23ovyewtku6u96viwx3xl3oks/gradle-9.3.1/lib/native-platform-0.22-milestone-29.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as no cached configuration is available for tasks: test assembleDebug
+Warning: SDK processing. This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
+> Task :library:document-compose:generateComposeResClass SKIPPED
+> Task :library:document-compose:generateExpectResourceCollectorsForCommonMain SKIPPED
+> Task :library:document-core:androidPreBuild UP-TO-DATE
+> Task :library:document-compose:androidPreBuild UP-TO-DATE
+> Task :library:document-core:preAndroidMainBuild UP-TO-DATE
+> Task :library:document-compose:preAndroidMainBuild UP-TO-DATE
+> Task :library:document-markdown:androidPreBuild UP-TO-DATE
+> Task :library:document-markdown:preAndroidMainBuild UP-TO-DATE
+> Task :library:collaboration-core:androidPreBuild UP-TO-DATE
+> Task :library:collaboration-core:preAndroidMainBuild UP-TO-DATE
+> Task :library:document-compose:kmpPartiallyResolvedDependenciesChecker
+> Task :library:document-markdown:kmpPartiallyResolvedDependenciesChecker
+> Task :library:token-compose:kmpPartiallyResolvedDependenciesChecker
+> Task :library:document-compose:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :library:token-compose:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :library:collaboration-core:kmpPartiallyResolvedDependenciesChecker
+> Task :library:collaboration-core:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :library:document-markdown:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :library:token-compose:generateComposeResClass SKIPPED
+> Task :library:token-compose:generateExpectResourceCollectorsForCommonMain SKIPPED
+> Task :library:document-core:kmpPartiallyResolvedDependenciesChecker
+> Task :library:document-core:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :library:token-core:androidPreBuild UP-TO-DATE
+> Task :library:token-core:kmpPartiallyResolvedDependenciesChecker
+> Task :library:token-core:preAndroidMainBuild UP-TO-DATE
+> Task :library:token-core:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :library:token-compose:androidPreBuild UP-TO-DATE
+> Task :library:token-compose:preAndroidMainBuild UP-TO-DATE
+> Task :samples:androidApp:preBuild UP-TO-DATE
+> Task :samples:androidApp:preDebugBuild UP-TO-DATE
+> Task :library:token-compose:convertXmlValueResourcesForAndroidMain NO-SOURCE
+> Task :library:token-compose:convertXmlValueResourcesForCommonMain NO-SOURCE
+> Task :library:document-compose:convertXmlValueResourcesForCommonMain NO-SOURCE
+> Task :library:document-compose:convertXmlValueResourcesForAndroidMain NO-SOURCE
+> Task :library:token-compose:copyNonXmlValueResourcesForCommonMain NO-SOURCE
+> Task :library:document-compose:copyNonXmlValueResourcesForCommonMain NO-SOURCE
+> Task :library:document-compose:copyNonXmlValueResourcesForAndroidMain NO-SOURCE
+> Task :library:token-compose:copyNonXmlValueResourcesForAndroidMain NO-SOURCE
+> Task :library:token-compose:prepareComposeResourcesTaskForAndroidMain NO-SOURCE
+> Task :library:document-compose:prepareComposeResourcesTaskForAndroidMain NO-SOURCE
+> Task :library:document-compose:generateResourceAccessorsForAndroidMain SKIPPED
+> Task :library:token-compose:generateResourceAccessorsForAndroidMain SKIPPED
+> Task :library:document-compose:prepareComposeResourcesTaskForCommonMain NO-SOURCE
+> Task :library:document-compose:generateResourceAccessorsForCommonMain SKIPPED
+> Task :library:document-compose:generateActualResourceCollectorsForAndroidMain SKIPPED
+> Task :library:token-compose:prepareComposeResourcesTaskForCommonMain NO-SOURCE
+> Task :library:token-compose:generateResourceAccessorsForCommonMain SKIPPED
+> Task :library:token-compose:generateActualResourceCollectorsForAndroidMain SKIPPED
+> Task :library:document-compose:generateAndroidMainEmptyResourceFiles
+> Task :library:document-markdown:generateAndroidMainEmptyResourceFiles
+> Task :library:collaboration-core:generateAndroidMainEmptyResourceFiles
+> Task :library:document-core:generateAndroidMainEmptyResourceFiles
+> Task :samples:androidApp:generateDebugResources
+> Task :library:token-compose:generateAndroidMainEmptyResourceFiles
+> Task :library:token-core:generateAndroidMainEmptyResourceFiles
+> Task :samples:androidApp:javaPreCompileDebug
+> Task :library:collaboration-core:writeAndroidMainAarMetadata
+> Task :library:document-compose:writeAndroidMainAarMetadata
+> Task :samples:androidApp:packageDebugResources
+> Task :library:token-core:writeAndroidMainAarMetadata
+> Task :samples:androidApp:mapDebugSourceSetPaths
+> Task :library:document-core:writeAndroidMainAarMetadata
+> Task :samples:androidApp:createDebugCompatibleScreenManifests
+> Task :library:token-compose:writeAndroidMainAarMetadata
+> Task :library:collaboration-core:compileAndroidMain
+> Task :library:document-core:compileAndroidMain
+> Task :library:token-core:compileAndroidMain
+> Task :samples:androidApp:processDebugNavigationResources
+> Task :library:document-markdown:writeAndroidMainAarMetadata
+> Task :library:document-compose:processAndroidMainManifest
+> Task :library:document-core:processAndroidMainManifest
+> Task :samples:androidApp:mergeDebugResources
+> Task :library:collaboration-core:processAndroidMainManifest
+> Task :library:document-markdown:processAndroidMainManifest
+> Task :samples:androidApp:checkDebugAarMetadata
+> Task :library:token-compose:processAndroidMainManifest
+> Task :samples:androidApp:preDebugUnitTestBuild UP-TO-DATE
+> Task :samples:androidApp:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :samples:androidApp:extractDeepLinksDebug
+> Task :samples:androidApp:generateDebugAssets UP-TO-DATE
+> Task :library:token-core:processAndroidMainManifest
+> Task :samples:androidApp:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :samples:androidApp:desugarDebugFileDependencies
+> Task :samples:androidApp:mergeDebugAssets
+> Task :samples:androidApp:compressDebugAssets
+> Task :samples:androidApp:compileDebugNavigationResources
+> Task :samples:androidApp:processDebugMainManifest
+> Task :samples:androidApp:processDebugManifest
+> Task :samples:androidApp:parseDebugLocalResources
+> Task :library:collaboration-core:mergeAndroidMainJniLibFolders
+> Task :library:collaboration-core:mergeAndroidMainNativeLibs NO-SOURCE
+> Task :samples:androidApp:processDebugManifestForPackage
+> Task :library:collaboration-core:copyAndroidMainJniLibsProjectOnly
+> Task :library:document-compose:mergeAndroidMainJniLibFolders
+> Task :library:document-compose:mergeAndroidMainNativeLibs NO-SOURCE
+> Task :library:document-compose:copyAndroidMainJniLibsProjectOnly
+> Task :library:document-core:mergeAndroidMainJniLibFolders
+> Task :library:document-core:mergeAndroidMainNativeLibs NO-SOURCE
+> Task :library:document-core:copyAndroidMainJniLibsProjectOnly
+> Task :library:document-markdown:mergeAndroidMainJniLibFolders
+> Task :library:document-markdown:mergeAndroidMainNativeLibs NO-SOURCE
+> Task :library:document-markdown:copyAndroidMainJniLibsProjectOnly
+> Task :library:token-compose:mergeAndroidMainJniLibFolders
+> Task :library:token-compose:mergeAndroidMainNativeLibs NO-SOURCE
+> Task :samples:androidApp:checkDebugDuplicateClasses
+> Task :library:token-compose:copyAndroidMainJniLibsProjectOnly
+> Task :samples:androidApp:generateDebugRFile
+> Task :samples:androidApp:validateSigningDebug
+> Task :samples:androidApp:writeDebugAppMetadata
+> Task :samples:androidApp:writeDebugSigningConfigVersions
+> Task :library:token-core:mergeAndroidMainJniLibFolders
+> Task :samples:androidApp:mergeExtDexDebug
+> Task :samples:androidApp:mergeDebugJniLibFolders
+> Task :library:collaboration-core:processAndroidMainJavaRes
+> Task :library:collaboration-core:bundleAndroidMainClassesToRuntimeJar
+> Task :library:document-core:processAndroidMainJavaRes
+> Task :library:document-core:bundleAndroidMainClassesToCompileJar
+> Task :library:document-core:bundleAndroidMainClassesToRuntimeJar
+> Task :library:collaboration-core:bundleAndroidMainClassesToCompileJar
+> Task :library:token-core:processAndroidMainJavaRes
+> Task :library:document-core:bundleLibRuntimeToDirAndroidMain
+> Task :library:token-core:bundleAndroidMainClassesToRuntimeJar
+> Task :library:token-core:mergeAndroidMainNativeLibs NO-SOURCE
+> Task :library:token-core:bundleAndroidMainClassesToCompileJar
+> Task :library:token-core:bundleLibRuntimeToDirAndroidMain
+> Task :library:token-core:copyAndroidMainJniLibsProjectOnly
+> Task :library:collaboration-core:bundleLibRuntimeToDirAndroidMain
+> Task :samples:androidApp:mergeDebugNativeLibs
+
+> Task :samples:androidApp:stripDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so. Run with --info option to learn more.
+
+> Task :library:document-compose:compileAndroidMain
+> Task :library:document-markdown:compileAndroidMain
+> Task :samples:androidApp:processDebugResources
+> Task :library:token-compose:compileAndroidMain
+> Task :library:document-markdown:processAndroidMainJavaRes
+> Task :library:document-markdown:bundleAndroidMainClassesToRuntimeJar
+> Task :library:document-markdown:bundleLibRuntimeToDirAndroidMain
+> Task :library:token-compose:processAndroidMainJavaRes
+> Task :library:document-compose:bundleAndroidMainClassesToRuntimeJar
+> Task :library:document-markdown:bundleAndroidMainClassesToCompileJar
+> Task :library:token-compose:bundleLibRuntimeToDirAndroidMain
+> Task :library:token-compose:bundleAndroidMainClassesToRuntimeJar
+> Task :library:document-compose:bundleAndroidMainClassesToCompileJar
+> Task :library:token-compose:bundleAndroidMainClassesToCompileJar
+> Task :library:document-compose:processAndroidMainJavaRes
+> Task :library:document-compose:bundleLibRuntimeToDirAndroidMain
+> Task :samples:androidApp:mergeLibDexDebug
+
+> Task :samples:androidApp:compileDebugKotlin
+e: file:///C:/Users/lodle/Documents/Projects/methode-compose/samples/androidApp/app/src/main/java/dev/methode/sample/android/MainActivity.kt:27:34 Unresolved reference 'testkit'.
+e: file:///C:/Users/lodle/Documents/Projects/methode-compose/samples/androidApp/app/src/main/java/dev/methode/sample/android/MainActivity.kt:56:25 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///C:/Users/lodle/Documents/Projects/methode-compose/samples/androidApp/app/src/main/java/dev/methode/sample/android/MainActivity.kt:56:36 Unresolved reference 'InMemoryCollaborationAdapter'.
+e: file:///C:/Users/lodle/Documents/Projects/methode-compose/samples/androidApp/app/src/main/java/dev/methode/sample/android/MainActivity.kt:97:64 Unresolved reference 'latestSnapshot'.
+
+> Task :samples:androidApp:compileDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///C:/Users/lodle/Documents/Projects/methode-compose/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':samples:androidApp:compileDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 7m 33s
+96 actionable tasks: 95 executed, 1 from cache
+Configuration cache entry stored.
