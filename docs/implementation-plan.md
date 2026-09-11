@@ -14,8 +14,8 @@
 ```text
 Rewrite foundation
   → v0.1 basic rich text
-  → v0.2 inline entities + Markdown/HTML
-  → v0.3 block features
+  → v0.2 two Compose editing surfaces + realtime formatting
+  → v0.3 advanced entities and rich formats
   → v0.4 collaboration
   → v0.5 document/format platform
   → 1.0 stabilization
@@ -111,30 +111,33 @@ Exit gate:
 
 Release: `0.1.0` preview.
 
-## Phase 5. Inline entities и web-compatible formats — v0.2
+## Phase 5. Два Compose editing surface — v0.2
 
 Работы:
 
-- generic atomic inline entity contract;
-- chips/mentions, autocomplete и atomic cursor/delete behavior;
-- AST-based Markdown adapter с documented subset;
-- sanitized HTML import/export;
+- общий `EditorSession` pipeline: input → input rules → command → transaction → normalization → selection mapping;
+- `CodeBlockNode`, `ChipNode`, публичный `TextHost` и block type command;
+- `MethodeBasicTextField` как один logical surface с marks, chips и bullet/ordered lists;
+- `MethodeTextField` как document surface с paragraph/heading/code/list, cross-block selection и focus handoff;
+- realtime rules `**`, `*`, backticks, list prefixes, `# ` и code fence;
+- atomic chip deletion/copy/paste и canonical JSON payload round-trip;
+- расширяемый Compose renderer registry с fallback для custom blocks;
+- seamless Enter/Backspace/Delete/стрелки между text hosts и lazy block viewport.
+
+Exit gate: atomic entity нельзя разделить caret; internal copy/paste preserves payload; paragraph/code/list сценарий сохраняет selection и history; Basic surface отвергает unsupported blocks; Compose registry и lazy focus работают без потери текста.
+
+Release: `0.2.0` preview. Markdown/HTML adapters перенесены на следующий этап.
+
+## Phase 6. Advanced entities и rich formats — v0.3
+
+Работы:
+
+- mentions/autocomplete и remote entity resolution;
+- rich clipboard, Markdown subset и sanitized HTML import/export;
 - format diagnostics, losses и source ranges;
-- rich clipboard priority when adapters installed.
-
-Exit gate: atomic entity нельзя разделить caret; internal copy/paste preserves payload; Markdown/HTML corpus не создаёт unsafe/invalid nodes; format modules остаются optional.
-
-Release: `0.2.0` preview.
-
-## Phase 6. Block features — v0.3
-
-Работы:
-
 - block selection, slash-command discovery и drag-and-drop;
-- nested custom blocks and renderer isolation;
-- images/files через host callbacks;
-- tables только после отдельного schema/selection spike;
-- decoration layer and viewport-aware complex nodes.
+- nested custom blocks, images/files и renderer isolation;
+- tables только после отдельного schema/selection spike.
 
 Exit gate: DnD/history сохраняют IDs; lazy disposal не теряет focus/selection; custom nodes имеют keyboard/screen-reader fallback; large-document budgets зелёные.
 

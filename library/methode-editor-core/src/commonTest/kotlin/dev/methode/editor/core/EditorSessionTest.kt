@@ -118,10 +118,16 @@ class EditorSessionTest {
         val session = EditorSession.create(document, selection = selection)
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.ToggleMark(Bold)))
+        assertTrue(Bold.type in session.snapshot.activeMarks)
         assertEquals(
             listOf(TextNode("H"), TextNode("ell", listOf(Bold)), TextNode("o")),
             (session.snapshot.document.blocks.single() as ParagraphNode).content,
         )
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SetSelection(EditorSelection.Text(
+            TextPosition(blockId, 0), TextPosition(blockId, 1),
+        ))))
+        assertFalse(Bold.type in session.snapshot.activeMarks)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SetSelection(selection)))
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SetLink("https://example.com")))
         val content = (session.snapshot.document.blocks.single() as ParagraphNode).content
         assertTrue(content.filterIsInstance<TextNode>().single { it.text == "ell" }.marks.any { it is Link })
@@ -129,6 +135,22 @@ class EditorSessionTest {
         val unlinked = (session.snapshot.document.blocks.single() as ParagraphNode).content
         assertTrue(unlinked.filterIsInstance<TextNode>().single { it.text == "ell" }.marks.none { it is Link })
         assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun activeMarksFollowSelectedTextAndCaretContext() {
+        val rich = RichTextDocument(
+            DocumentId("marks"),
+            listOf(ParagraphNode(blockId, listOf(TextNode("bold", listOf(Bold)), TextNode(" plain")))),
+        )
+        val session = EditorSession.create(rich)
+
+        session.dispatch(EditorCommand.SetSelection(EditorSelection.Text(TextPosition(blockId, 1), TextPosition(blockId, 3))))
+        assertTrue(Bold.type in session.snapshot.activeMarks)
+        session.dispatch(EditorCommand.SetSelection(EditorSelection.Text(TextPosition(blockId, 5), TextPosition(blockId, 5))))
+        assertFalse(Bold.type in session.snapshot.activeMarks)
+        session.dispatch(EditorCommand.SetSelection(EditorSelection.Text(TextPosition(blockId, 4), TextPosition(blockId, 4))))
+        assertTrue(Bold.type in session.snapshot.activeMarks)
     }
 
     @Test
@@ -147,6 +169,42 @@ class EditorSessionTest {
         assertIs<DispatchResult.Applied>(splitResult)
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MergeBlock(firstId, secondId)))
         assertEquals("abcd", text(session.snapshot.document))
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun codeBlocksRemainEditableAndCanBeConvertedBackToParagraphs() {
+        val codeId = NodeId("code")
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("doc"), listOf(CodeBlockNode(codeId, listOf(TextNode("val x = 1"))))),
+            selection = EditorSelection.Text(TextPosition(codeId, 9), TextPosition(codeId, 9)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertText("\nprintln(x)")))
+        assertEquals("val x = 1\nprintln(x)", text(session.snapshot.document))
+        assertIs<DispatchResult.Applied>(session.dispatch(
+            EditorCommand.SetBlockType(codeId, BuiltInTypes.paragraph),
+        ))
+        assertIs<ParagraphNode>(session.snapshot.document.blocks.single())
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun chipsAreAtomicLogicalPositions() {
+        val paragraphId = NodeId("p")
+        val chip = ChipNode(NodeId("chip"), "@Ada", mapOf("userId" to "1"))
+        val document = RichTextDocument(
+            DocumentId("doc"),
+            listOf(ParagraphNode(paragraphId, listOf(TextNode("A"), chip, TextNode("B")))),
+        )
+        val session = EditorSession.create(
+            document,
+            selection = EditorSelection.Text(TextPosition(paragraphId, 1), TextPosition(paragraphId, 2)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteText()))
+        assertEquals("AB", text(session.snapshot.document))
+        assertEquals(1, (session.snapshot.document.blocks.single() as ParagraphNode).content.size)
         assertTrue(session.snapshot.document.validate().isValid)
     }
 
@@ -265,6 +323,8 @@ class EditorSessionTest {
 
     private fun nodeText(node: RichTextNode): String = when (node) {
         is TextNode -> node.text
+        is ChipNode -> "\uFFFC"
+        is CodeBlockNode -> node.content.joinToString("") { nodeText(it) }
         is DocumentNode -> node.content.joinToString("") { nodeText(it) }
         is ParagraphNode -> node.content.joinToString("") { nodeText(it) }
         is HeadingNode -> node.content.joinToString("") { nodeText(it) }

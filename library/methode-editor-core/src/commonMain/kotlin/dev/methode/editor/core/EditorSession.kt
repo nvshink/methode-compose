@@ -178,6 +178,13 @@ public sealed interface EditorCommand {
         public val level: Int,
     ) : EditorCommand
 
+    public data class SetBlockType(
+        public val blockId: NodeId,
+        public val type: TypeId,
+        public val headingLevel: Int = 1,
+        public val language: String? = null,
+    ) : EditorCommand
+
     public data class SetSelection(public val selection: EditorSelection) : EditorCommand
 
     public data object Undo : EditorCommand
@@ -209,6 +216,8 @@ public class EditorSession private constructor(
     public val snapshot: EditorSnapshot get() = current
     public val isClosed: Boolean get() = closed
     public val isEditable: Boolean get() = capabilities.editable
+    public val canUndo: Boolean get() = capabilities.canUndo && undoStack.isNotEmpty()
+    public val canRedo: Boolean get() = capabilities.canRedo && redoStack.isNotEmpty()
 
     public fun dispatch(command: EditorCommand): DispatchResult {
         return dispatch(command, TransactionOrigin.LOCAL)
@@ -234,6 +243,19 @@ public class EditorSession private constructor(
 
     /** Ends a typing group without changing document or selection state. */
     public fun endHistoryGroup() {
+        historyGroup = null
+    }
+
+    /**
+     * Folds the most recent accepted transaction into the one before it.
+     * Compose input rules use this when a committed keystroke is immediately
+     * normalized into formatting or a structural block change.
+     */
+    public fun coalesceLastHistoryEntry() {
+        if (undoStack.size < 2) return
+        val last = undoStack.removeLast()
+        val previous = undoStack.removeLast()
+        undoStack += previous.copy(after = last.after)
         historyGroup = null
     }
 
@@ -267,7 +289,13 @@ public class EditorSession private constructor(
             EditorTransaction(command, current.revision, current.revision, origin = origin),
         )
         historyGroup = null
-        val next = current.copy(selection = command.selection, revision = current.revision + 1)
+        val next = current.copy(
+            selection = command.selection,
+            activeMarks = (command.selection as? EditorSelection.Text)?.let {
+                activeMarksForSelection(current.document, it, current.activeMarks)
+            } ?: current.activeMarks,
+            revision = current.revision + 1,
+        )
         return commit(command, next, emptySet(), history = false, origin = origin)
     }
 
@@ -479,7 +507,6 @@ private fun typingGroup(
     val requested = when (command) {
         is EditorCommand.InsertText -> command.position ?: oldCaret
         is EditorCommand.ReplaceText -> command.from ?: oldCaret
-        else -> oldCaret
     }
     if (!requested.sameLogicalPosition(oldCaret)) return null
     val newCaret = (after.selection as? EditorSelection.Text)?.takeIf { it.anchor.sameLogicalPosition(it.head) }?.anchor ?: return null
@@ -536,6 +563,7 @@ private fun applyCommand(snapshot: EditorSnapshot, command: EditorCommand): Appl
     is EditorCommand.SetLink -> markCommand(snapshot, Link(command.href, command.title), command.selection, remove = false)
     is EditorCommand.RemoveLink -> markCommand(snapshot, Link("removed"), command.selection, remove = true)
     is EditorCommand.SetHeadingLevel -> setHeadingLevel(snapshot, command)
+    is EditorCommand.SetBlockType -> setBlockType(snapshot, command)
     is EditorCommand.Undo, is EditorCommand.Redo, is EditorCommand.SetSelection ->
         ApplyResult.Rejected(Diagnostic(DiagnosticCode.POLICY_REJECTED, "Command is handled by the session."))
 }
@@ -574,7 +602,7 @@ private fun replaceText(snapshot: EditorSnapshot, command: EditorCommand.Replace
 
 private fun replaceInlineContent(snapshot: EditorSnapshot, command: EditorCommand.ReplaceInlineContent): ApplyResult {
     if ((command.from == null) != (command.to == null)) return reject("Replace range must contain both endpoints.")
-    if (command.content.any { it !is TextNode }) return reject("Only inline text content can be pasted.")
+    if (command.content.any { it !is TextNode && it !is ChipNode }) return reject("Only supported inline content can be pasted.")
     val selection = if (command.from != null && command.to != null) {
         EditorSelection.Text(command.from, command.to)
     } else snapshot.selection as? EditorSelection.Text
@@ -587,14 +615,14 @@ private fun replaceInlineContent(snapshot: EditorSnapshot, command: EditorComman
     } else deleted
     val inserted = mapTextHosts(merged) { host ->
         if (host.id != range.start.parentId) host
-        else host.copy(content = insertInlineNodes(host.content, range.start.offset, command.content.filterIsInstance<TextNode>()))
+        else host.copy(content = insertInlineNodes(host.content, range.start.offset, command.content))
     }
-    val length = command.content.filterIsInstance<TextNode>().sumOf { it.text.length }
+    val length = command.content.sumOf(::inlineLength)
     val caret = TextPosition(range.start.parentId, range.start.offset + length)
     return ApplyResult.Success(
         inserted,
         EditorSelection.Text(caret, caret),
-        command.content.flatMap { (it as TextNode).marks }.map { it.type }.toSet(),
+        command.content.filterIsInstance<TextNode>().flatMap { it.marks }.map { it.type }.toSet(),
         setOf(range.start.parentId, range.end.parentId),
     )
 }
@@ -618,12 +646,12 @@ private fun deleteText(snapshot: EditorSnapshot, command: EditorCommand.DeleteTe
 
 private fun splitBlock(snapshot: EditorSnapshot, command: EditorCommand.SplitBlock): ApplyResult {
     val block = findNode(snapshot.document.root, command.blockId)
-    val host = block as? ParagraphNode ?: block as? HeadingNode
-        ?: return reject("Only paragraphs and headings can be split.", command.blockId)
+    val host = block as? ParagraphNode ?: block as? HeadingNode ?: block as? CodeBlockNode
+        ?: return reject("Only editable text blocks can be split.", command.blockId)
     val offset = command.offset ?: (snapshot.selection as? EditorSelection.Text)?.let {
         if (it.anchor.parentId == command.blockId && it.anchor.sameLogicalPosition(it.head)) it.anchor.offset else null
     } ?: return reject("Split block requires a caret position.", command.blockId)
-    val hostContent = inlineContent(host) ?: return reject("Only paragraphs and headings can be split.", command.blockId)
+    val hostContent = inlineContent(host) ?: return reject("Only editable text blocks can be split.", command.blockId)
     val text = inlineText(hostContent)
     if (offset !in 0..text.length) return reject("Split offset is outside the block.", command.blockId)
     if (!isTextBoundary(text, offset)) return reject(Diagnostic(
@@ -636,12 +664,14 @@ private fun splitBlock(snapshot: EditorSnapshot, command: EditorCommand.SplitBlo
     val newBlock: BlockNode = when (host) {
         is ParagraphNode -> ParagraphNode(command.newBlockId, right)
         is HeadingNode -> HeadingNode(command.newBlockId, host.level, right)
+        is CodeBlockNode -> CodeBlockNode(command.newBlockId, right, host.language)
         else -> error("unreachable")
     }
     val document = insertAfter(snapshot.document, command.blockId, newBlock) { updated ->
         when (updated) {
             is ParagraphNode -> updated.copy(content = left)
             is HeadingNode -> updated.copy(content = left)
+            is CodeBlockNode -> updated.copy(content = left)
             else -> updated
         }
     } ?: return reject("Block is not in an editable container.", command.blockId)
@@ -754,7 +784,12 @@ private fun markCommand(
         val bounds = range.localBounds(host.id) ?: return@mapTextHosts host
         host.copy(content = applyMark(host.content, bounds.first, bounds.second, mark, shouldRemove))
     }
-    return ApplyResult.Success(document, selection, snapshot.activeMarks)
+        val nextActiveMarks = if (remove == true || shouldRemove) {
+            activeMarksForSelection(document, selection, snapshot.activeMarks) - mark.type
+        } else {
+            activeMarksForSelection(document, selection, snapshot.activeMarks) + mark.type
+        }
+        return ApplyResult.Success(document, selection, nextActiveMarks)
 }
 
 private fun setHeadingLevel(snapshot: EditorSnapshot, command: EditorCommand.SetHeadingLevel): ApplyResult {
@@ -767,6 +802,28 @@ private fun setHeadingLevel(snapshot: EditorSnapshot, command: EditorCommand.Set
     return ApplyResult.Success(document, snapshot.selection, snapshot.activeMarks, if (node.level == command.level) emptySet() else setOf(node.id))
 }
 
+private fun setBlockType(snapshot: EditorSnapshot, command: EditorCommand.SetBlockType): ApplyResult {
+    val current = topLevelBlock(snapshot.document, command.blockId)
+        ?: return reject("Block was not found.", command.blockId)
+    val content = inlineContent(current) ?: return reject("Block does not contain editable text.", command.blockId)
+    val replacement: BlockNode = when (command.type) {
+        BuiltInTypes.paragraph -> ParagraphNode(current.id, content)
+        BuiltInTypes.heading -> HeadingNode(current.id, command.headingLevel.coerceIn(1, 6), content)
+        BuiltInTypes.codeBlock -> CodeBlockNode(current.id, content, command.language)
+        else -> return reject("Unsupported built-in block type '${command.type}'.", command.blockId)
+    }
+    if (replacement.type == current.type && replacement == current) return ApplyResult.Success(snapshot.document, snapshot.selection, snapshot.activeMarks)
+    val root = snapshot.document.root.content.map { node ->
+        if ((node as? IdentifiedNode)?.id == current.id) replacement else node
+    }
+    return ApplyResult.Success(
+        snapshot.document.copy(root = DocumentNode(root)),
+        snapshot.selection,
+        snapshot.activeMarks,
+        setOf(command.blockId),
+    )
+}
+
 private data class TextRange(val start: TextPosition, val end: TextPosition, val hosts: List<TextHost>) {
     fun localBounds(id: NodeId): Pair<Int, Int>? {
         val start = if (start.parentId == id) start.offset else if (hosts.indexOfFirst { it.id == start.parentId } < hosts.indexOfFirst { it.id == id }) 0 else null
@@ -775,7 +832,11 @@ private data class TextRange(val start: TextPosition, val end: TextPosition, val
     }
 }
 
-private data class TextHost(val id: NodeId, val content: List<RichTextNode>)
+/** A logical editable host inside a document, independent of any UI text field. */
+public data class TextHost(
+    public val id: NodeId,
+    public val content: List<RichTextNode>,
+)
 
 private fun resolveRange(document: RichTextDocument, selection: EditorSelection.Text): TextRange? {
     val hosts = textHosts(document.root)
@@ -852,6 +913,7 @@ private fun mapTextHosts(document: RichTextDocument, update: (TextHost) -> TextH
         when (node) {
             is ParagraphNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             is HeadingNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
+            is CodeBlockNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             else -> node
         }
     } as DocumentNode)
@@ -861,6 +923,7 @@ private fun mapNode(node: RichTextNode, transform: (RichTextNode) -> RichTextNod
         is DocumentNode -> node.copy(content = node.content.map { mapNode(it, transform) })
         is ParagraphNode -> node
         is HeadingNode -> node
+        is CodeBlockNode -> node
         is BulletListNode -> node.copy(items = node.items.map { mapNode(it, transform) as ListItemNode })
         is OrderedListNode -> node.copy(items = node.items.map { mapNode(it, transform) as ListItemNode })
         is ListItemNode -> node.copy(content = node.content.map { mapNode(it, transform) })
@@ -910,12 +973,14 @@ private fun insertAfter(
 private fun inlineContent(node: BlockNode): List<RichTextNode>? = when (node) {
     is ParagraphNode -> node.content
     is HeadingNode -> node.content
+    is CodeBlockNode -> node.content
     else -> null
 }
 
 private fun copyInlineBlock(node: BlockNode, content: List<RichTextNode>): BlockNode = when (node) {
     is ParagraphNode -> node.copy(content = content)
     is HeadingNode -> node.copy(content = content)
+    is CodeBlockNode -> node.copy(content = content)
     else -> node
 }
 
@@ -1017,6 +1082,7 @@ private fun findNode(node: RichTextNode, id: NodeId): RichTextNode? {
 private fun firstTextHost(node: RichTextNode): IdentifiedNode? = when (node) {
     is ParagraphNode -> node
     is HeadingNode -> node
+    is CodeBlockNode -> node
     is ListItemNode -> node.content.firstNotNullOfOrNull(::firstTextHost)
     else -> null
 }
@@ -1025,13 +1091,28 @@ private fun textHosts(node: RichTextNode): List<TextHost> = when (node) {
     is DocumentNode -> node.content.flatMap(::textHosts)
     is ParagraphNode -> listOf(TextHost(node.id, node.content))
     is HeadingNode -> listOf(TextHost(node.id, node.content))
+    is CodeBlockNode -> listOf(TextHost(node.id, node.content))
     is BulletListNode -> node.items.flatMap(::textHosts)
     is OrderedListNode -> node.items.flatMap(::textHosts)
     is ListItemNode -> node.content.flatMap(::textHosts)
     else -> emptyList()
 }
 
-private fun inlineText(content: List<RichTextNode>): String = content.filterIsInstance<TextNode>().joinToString("") { it.text }
+private fun inlineText(content: List<RichTextNode>): String = buildString {
+    content.forEach { node ->
+        when (node) {
+            is TextNode -> append(node.text)
+            is ChipNode -> append('\uFFFC')
+            else -> Unit
+        }
+    }
+}
+
+private fun inlineLength(node: RichTextNode): Int = when (node) {
+    is TextNode -> node.text.length
+    is ChipNode -> 1
+    else -> 0
+}
 
 private fun splitInline(content: List<RichTextNode>, offset: Int): Pair<List<RichTextNode>, List<RichTextNode>> {
     var cursor = 0
@@ -1040,6 +1121,7 @@ private fun splitInline(content: List<RichTextNode>, offset: Int): Pair<List<Ric
     content.forEach { node ->
         if (node !is TextNode) {
             if (offset <= cursor) right += node else left += node
+            cursor += inlineLength(node)
             return@forEach
         }
         val next = cursor + node.text.length
@@ -1061,7 +1143,7 @@ private fun insertInline(content: List<RichTextNode>, offset: Int, text: String,
     return left + TextNode(text, marks) + right
 }
 
-private fun insertInlineNodes(content: List<RichTextNode>, offset: Int, nodes: List<TextNode>): List<RichTextNode> {
+private fun insertInlineNodes(content: List<RichTextNode>, offset: Int, nodes: List<RichTextNode>): List<RichTextNode> {
     val (left, right) = splitInline(content, offset)
     return left + nodes + right
 }
@@ -1080,6 +1162,7 @@ private fun applyMark(content: List<RichTextNode>, from: Int, to: Int, mark: Mar
     content.forEach { node ->
         if (node !is TextNode) {
             result += node
+            cursor += inlineLength(node)
             return@forEach
         }
         val end = cursor + node.text.length
@@ -1108,17 +1191,57 @@ private fun applyMark(content: List<RichTextNode>, from: Int, to: Int, mark: Mar
     return result
 }
 
+private fun activeMarksForSelection(
+    document: RichTextDocument,
+    selection: EditorSelection.Text,
+    fallback: Set<MarkType>,
+): Set<MarkType> {
+    val range = resolveRange(document, selection) ?: return fallback
+    if (range.start.sameLogicalPosition(range.end)) {
+        val host = range.hosts.firstOrNull { it.id == range.start.parentId } ?: return fallback
+        var cursor = 0
+        var before: Set<MarkType>? = null
+        var after: Set<MarkType>? = null
+        host.content.forEach { node ->
+            val length = inlineLength(node)
+            val end = cursor + length
+            if (node is TextNode) {
+                val marks = node.marks.mapTo(linkedSetOf(), Mark::type)
+                if (range.start.offset > cursor && range.start.offset <= end) before = marks
+                if (range.start.offset == cursor && after == null) after = marks
+            }
+            cursor = end
+        }
+        return before ?: after ?: fallback
+    }
+
+    var common: Set<MarkType>? = null
+    range.hosts.forEach { host ->
+        val bounds = range.localBounds(host.id) ?: return@forEach
+        var cursor = 0
+        host.content.forEach { node ->
+            val end = cursor + inlineLength(node)
+            if (node is TextNode && end > bounds.first && cursor < bounds.second) {
+                val marks = node.marks.mapTo(linkedSetOf(), Mark::type)
+                common = common?.intersect(marks) ?: marks
+            }
+            cursor = end
+        }
+    }
+    return common ?: fallback
+}
+
 private fun rangeHasMark(document: RichTextDocument, range: TextRange, type: MarkType): Boolean {
     var sawText = false
     var allMarked = true
     range.hosts.forEach { host ->
         val bounds = range.localBounds(host.id) ?: return@forEach
         var cursor = 0
-        host.content.filterIsInstance<TextNode>().forEach { text ->
-            val end = cursor + text.text.length
-            if (end > bounds.first && cursor < bounds.second) {
+        host.content.forEach { node ->
+            val end = cursor + inlineLength(node)
+            if (node is TextNode && end > bounds.first && cursor < bounds.second) {
                 sawText = true
-                if (text.marks.none { it.type == type }) allMarked = false
+                if (node.marks.none { it.type == type }) allMarked = false
             }
             cursor = end
         }

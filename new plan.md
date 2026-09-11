@@ -186,6 +186,14 @@ Cross-block selection входит в v0.1 basic rich text и проверяет
 
 ## 8. Compose editing surface
 
+### v0.2: два публичных поля поверх одного core
+
+`MethodeBasicTextField` — один logical editing surface для коротких rich-text сценариев. Он поддерживает marks, links, chips, bullet/ordered lists, undo/redo, clipboard и IME, но запрещает code block, независимые соседние blocks, block selection и cross-block navigation.
+
+`MethodeTextField` — полноценный document editing surface для paragraph, heading, code block, списков и custom renderer registry. Его text hosts связаны одним document-order selection: Enter создаёт следующий block, Backspace/Delete склеивают соседние совместимые hosts, стрелки и selection передают focus без потери caret.
+
+Оба API используют один `EditorSession` и pipeline `input → input rules → command → transaction → normalization → selection mapping`. Basic surface применяет `BasicSurfacePolicy`; full surface использует `MethodeEditorExtensionSet` и fallback renderer. Ввод Markdown-подобных маркеров форматируется realtime только после committed edit и объединяется с ним в одну undo-группу.
+
 Основной подход — block-based hybrid editor:
 
 ```text
@@ -374,7 +382,7 @@ samples/
 - Android, iOS, Desktop/JVM и Web/Wasm samples/tests;
 - Foundation-only theming and renderer slots.
 
-Не входят: chips/mentions, tables, images/files, drag-and-drop, slash menu, comments, suggestions, Markdown/HTML, collaboration и Material UI kit.
+В v0.2 входят chips и code block. Не входят: mentions/autocomplete, tables, images/files, drag-and-drop, slash menu, comments, suggestions, Markdown/HTML adapters, collaboration и Material UI kit.
 
 ---
 
@@ -383,8 +391,8 @@ samples/
 ```text
 Foundation
   → v0.1 basic rich text
-  → v0.2 inline entities + Markdown/HTML
-  → v0.3 block/custom nodes + DnD/tables/files
+  → v0.2 two editing surfaces, chips, code block and realtime formatting
+  → v0.3 advanced entities, Markdown/HTML and custom blocks
   → v0.4 collaboration
   → v0.5 document workflows + format platform
   → 1.0 stabilization

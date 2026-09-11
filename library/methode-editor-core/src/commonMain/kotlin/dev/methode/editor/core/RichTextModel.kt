@@ -23,7 +23,9 @@ public object BuiltInTypes {
     public val bulletList: TypeId = TypeId("core:bullet-list")
     public val orderedList: TypeId = TypeId("core:ordered-list")
     public val listItem: TypeId = TypeId("core:list-item")
+    public val codeBlock: TypeId = TypeId("core:code-block")
     public val text: TypeId = TypeId("core:text")
+    public val chip: TypeId = TypeId("core:chip")
 
     public val bold: TypeId = TypeId("core:bold")
     public val italic: TypeId = TypeId("core:italic")
@@ -38,7 +40,9 @@ public val heading: TypeId get() = BuiltInTypes.heading
 public val bulletList: TypeId get() = BuiltInTypes.bulletList
 public val orderedList: TypeId get() = BuiltInTypes.orderedList
 public val listItem: TypeId get() = BuiltInTypes.listItem
+public val codeBlock: TypeId get() = BuiltInTypes.codeBlock
 public val text: TypeId get() = BuiltInTypes.text
+public val chip: TypeId get() = BuiltInTypes.chip
 public val bold: TypeId get() = BuiltInTypes.bold
 public val italic: TypeId get() = BuiltInTypes.italic
 public val inlineCode: TypeId get() = BuiltInTypes.inlineCode
@@ -105,12 +109,40 @@ public data class ListItemNode(
     override val type: TypeId get() = BuiltInTypes.listItem
 }
 
+/** A multiline, mark-free editable code block. */
+public data class CodeBlockNode(
+    override val id: NodeId,
+    public val content: List<RichTextNode> = emptyList(),
+    public val language: String? = null,
+) : BlockNode {
+    override val type: TypeId get() = BuiltInTypes.codeBlock
+}
+
 public data class TextNode(
     public val text: String,
     public val marks: List<Mark> = emptyList(),
 ) : InlineNode {
     override val type: TypeId get() = BuiltInTypes.text
 }
+
+/** An atomic inline entity. Its logical text length is one UTF-16 position. */
+public data class ChipNode(
+    override val id: NodeId,
+    public val label: String,
+    public val payload: Map<String, String> = emptyMap(),
+    public val chipType: TypeId = BuiltInTypes.chip,
+) : InlineNode, IdentifiedNode {
+    /** The schema node stays core:chip; [chipType] identifies the host entity kind. */
+    override val type: TypeId get() = BuiltInTypes.chip
+}
+
+/** Host-provided metadata used when inserting atomic chips. */
+public data class ChipDefinition(
+    public val type: TypeId,
+    public val id: String,
+    public val label: String,
+    public val payload: Map<String, String> = emptyMap(),
+)
 
 /**
  * An extension node whose original envelope is retained byte-for-byte.
@@ -176,17 +208,19 @@ public object RichTextSchemas {
         nodes = listOf(
             NodeDefinition(BuiltInTypes.document, NodeKind.DOCUMENT, setOf(
                 BuiltInTypes.paragraph, BuiltInTypes.heading,
-                BuiltInTypes.bulletList, BuiltInTypes.orderedList,
+                BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
             )),
-            NodeDefinition(BuiltInTypes.paragraph, NodeKind.BLOCK, setOf(BuiltInTypes.text)),
-            NodeDefinition(BuiltInTypes.heading, NodeKind.BLOCK, setOf(BuiltInTypes.text)),
+            NodeDefinition(BuiltInTypes.paragraph, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
+            NodeDefinition(BuiltInTypes.heading, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
+            NodeDefinition(BuiltInTypes.codeBlock, NodeKind.BLOCK, setOf(BuiltInTypes.text)),
             NodeDefinition(BuiltInTypes.bulletList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
             NodeDefinition(BuiltInTypes.orderedList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
             NodeDefinition(BuiltInTypes.listItem, NodeKind.BLOCK, setOf(
                 BuiltInTypes.paragraph, BuiltInTypes.heading,
-                BuiltInTypes.bulletList, BuiltInTypes.orderedList,
+                BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
             )),
             NodeDefinition(BuiltInTypes.text, NodeKind.INLINE),
+            NodeDefinition(BuiltInTypes.chip, NodeKind.INLINE),
         ),
         marks = listOf(
             MarkDefinition(BuiltInTypes.bold),
@@ -257,15 +291,17 @@ public fun richTextSchema(ref: SchemaRef, configure: SchemaBuilder.() -> Unit): 
 private fun builtInNodeDefinition(type: TypeId): NodeDefinition? = when (type) {
     BuiltInTypes.document -> NodeDefinition(type, NodeKind.DOCUMENT, setOf(
         BuiltInTypes.paragraph, BuiltInTypes.heading,
-        BuiltInTypes.bulletList, BuiltInTypes.orderedList,
+        BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
     ))
-    BuiltInTypes.paragraph, BuiltInTypes.heading -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text))
+    BuiltInTypes.paragraph, BuiltInTypes.heading -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip))
+    BuiltInTypes.codeBlock -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text))
     BuiltInTypes.bulletList, BuiltInTypes.orderedList -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.listItem))
     BuiltInTypes.listItem -> NodeDefinition(type, NodeKind.BLOCK, setOf(
         BuiltInTypes.paragraph, BuiltInTypes.heading,
-        BuiltInTypes.bulletList, BuiltInTypes.orderedList,
+        BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
     ))
     BuiltInTypes.text -> NodeDefinition(type, NodeKind.INLINE)
+    BuiltInTypes.chip -> NodeDefinition(type, NodeKind.INLINE)
     else -> null
 }
 
@@ -542,7 +578,7 @@ public object SchemaValidator {
                 type = node.type,
             )
             val expectedKind = when (parent) {
-                BuiltInTypes.paragraph, BuiltInTypes.heading -> NodeKind.INLINE
+                BuiltInTypes.paragraph, BuiltInTypes.heading, BuiltInTypes.codeBlock -> NodeKind.INLINE
                 null -> NodeKind.BLOCK
                 else -> NodeKind.BLOCK
             }
@@ -625,6 +661,7 @@ public object SchemaValidator {
                 )
                 validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
             }
+            is CodeBlockNode -> validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
             is BulletListNode -> node.items.forEachIndexed { index, item ->
                 validateNode(item, node.type, "$path.items[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
             }
@@ -643,6 +680,12 @@ public object SchemaValidator {
                 validateNode(child, node.type, "$path.content[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
             }
             is TextNode -> validateMarks(node, path, schema, diagnostics)
+            is ChipNode -> if (node.label.isEmpty()) diagnostics += Diagnostic(
+                DiagnosticCode.INVALID_FIELD,
+                "Chip labels must not be empty.",
+                path,
+                nodeId = node.id,
+            )
             is UnknownNode -> Unit
             else -> Unit
         }
@@ -725,6 +768,7 @@ public object DocumentNormalizer {
             level = node.level.coerceIn(1, 6),
             content = normalizeInlineContent(node.content),
         )
+        is CodeBlockNode -> node.copy(content = normalizeInlineContent(node.content, allowMarks = false))
         is BulletListNode -> node.copy(items = node.items.map { normalizeNode(it) as ListItemNode })
         is OrderedListNode -> node.copy(
             items = node.items.map { normalizeNode(it) as ListItemNode },
@@ -736,15 +780,16 @@ public object DocumentNormalizer {
         else -> node
     }
 
-    private fun normalizeInlineContent(content: List<RichTextNode>): List<RichTextNode> {
+    private fun normalizeInlineContent(content: List<RichTextNode>, allowMarks: Boolean = true): List<RichTextNode> {
         val result = mutableListOf<RichTextNode>()
         content.map(::normalizeNode).forEach { node ->
             if (node is TextNode && node.text.isEmpty()) return@forEach
             val previous = result.lastOrNull()
-            if (previous is TextNode && node is TextNode && previous.marks == node.marks) {
-                result[result.lastIndex] = previous.copy(text = previous.text + node.text)
+            val normalizedNode = if (!allowMarks && node is TextNode && node.marks.isNotEmpty()) node.copy(marks = emptyList()) else node
+            if (previous is TextNode && normalizedNode is TextNode && previous.marks == normalizedNode.marks) {
+                result[result.lastIndex] = previous.copy(text = previous.text + normalizedNode.text)
             } else {
-                result += node
+                result += normalizedNode
             }
         }
         return result.toList()
@@ -777,9 +822,11 @@ public fun RichTextDocument.validate(
 
 private fun textLength(node: RichTextNode): Int = when (node) {
     is TextNode -> node.text.length
+    is ChipNode -> 1
     is DocumentNode -> node.content.sumOf(::textLength)
     is ParagraphNode -> node.content.sumOf(::textLength)
     is HeadingNode -> node.content.sumOf(::textLength)
+    is CodeBlockNode -> node.content.sumOf(::textLength)
     is BulletListNode -> node.items.sumOf(::textLength)
     is OrderedListNode -> node.items.sumOf(::textLength)
     is ListItemNode -> node.content.sumOf(::textLength)

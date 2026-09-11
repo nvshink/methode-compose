@@ -1,6 +1,8 @@
 package dev.methode.editor.format.json
 
 import dev.methode.editor.core.Bold
+import dev.methode.editor.core.ChipNode
+import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.DocumentId
 import dev.methode.editor.core.DocumentNode
 import dev.methode.editor.core.DiagnosticCode
@@ -83,6 +85,25 @@ class CanonicalJsonFormatTest {
         val decoded = CanonicalJsonFormat.decode(source)
         assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
         assertEquals(source, CanonicalJsonFormat.encode(decoded.getOrThrow()))
+    }
+
+    @Test
+    fun roundTripsCodeBlocksAndChips() {
+        val document = RichTextDocument(
+            DocumentId("doc"),
+            listOf(
+                CodeBlockNode(NodeId("code"), listOf(TextNode("println(1)")), language = "kotlin"),
+                ParagraphNode(NodeId("p"), listOf(
+                    TextNode("Hello "),
+                    ChipNode(NodeId("chip"), "@Ada", mapOf("id" to "42"), chipType = TypeId("app:user")),
+                )),
+            ),
+        )
+
+        val encoded = CanonicalJsonFormat.encode(document)
+        val decoded = CanonicalJsonFormat.decode(encoded)
+        assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
+        assertEquals(document, decoded.getOrThrow())
     }
 
     @Test

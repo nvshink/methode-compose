@@ -2,7 +2,7 @@
 
 ## 1. Архитектурная позиция
 
-Methode Compose Editor состоит из pure Kotlin rich-text engine и одного Compose Multiplatform adapter. Универсальность находится в schema, commands, transactions, extensions, formats и platform service contracts; отдельный engine abstraction не создаётся до второй реальной реализации.
+Methode Compose Editor состоит из pure Kotlin rich-text engine и двух Compose Multiplatform editing surfaces поверх одного adapter/core pipeline. Универсальность находится в schema, commands, transactions, extensions, formats и platform service contracts; отдельный engine abstraction не создаётся.
 
 ## 2. Границы состояния
 
@@ -80,6 +80,8 @@ Platform source sets содержат только clipboard MIME, shortcuts, IM
 - selections/positions и `EditorChange.changedNodeIds`;
 - extension, format и collaboration contracts;
 - `MethodeEditorState`, `rememberMethodeEditorState` и `MethodeEditor`;
+- `MethodeBasicTextField` / `MethodeBasicTextFieldState` для одного logical surface;
+- `MethodeTextField` / `MethodeTextFieldState` для heterogeneous documents;
 - renderer/decorator slots и platform capabilities.
 
 Внутренни:
@@ -105,6 +107,8 @@ Platform source sets содержат только clipboard MIME, shortcuts, IM
 ## 9. Extensions
 
 Model extension и Compose renderer разделены. Pure extension объявляет schema contribution, commands, normalization, validation и codecs. Compose registry сопоставляет namespaced type ID с renderer/input behavior.
+
+`MethodeEditorExtensionSet` регистрирует renderer по `TypeId`; отсутствие renderer не ломает core и даёт atomic/fallback block. Внутренние input proxies могут быть множественными, но `MethodeTextField` визуально остаётся одним документным полем.
 
 Одинаковые IDs или неоднозначная ownership завершают initialization ошибкой. Hooks выполняются в детерминированном порядке. Toolbar и visual design не входят в behavioral extension.
 

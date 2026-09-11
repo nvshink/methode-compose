@@ -28,17 +28,18 @@
 
 `documentId`, blocks и atomic nodes имеют stable IDs. Text leaves не имеют публичных IDs. ID уникален в документе, не меняется при move, а generator передаётся окружением; reducer/normalizer не используют random, clock или platform API.
 
-## 2. Nodes и marks v0.1
+## 2. Nodes и marks v0.2
 
 | Класс | Встроенные типы v0.1 | Поведение |
 |---|---|---|
 | root | `core:doc` | содержит blocks |
-| text block | paragraph, heading, list item | редактируемый inline content |
+| text block | paragraph, heading, code block, list item | редактируемый inline content; code block mark-free |
 | structural | bullet list, ordered list | задаёт вложенность |
 | text | `core:text` | текст + marks |
+| atomic inline | `core:chip` | один logical caret position, payload и plain-text fallback |
 | marks | bold, italic, inline code, link | оформление/семантика range |
 
-Atomic inline nodes, images, files, tables и custom blocks добавляются после v0.1 через те же schema/transaction contracts.
+Chips входят в v0.2. Mentions/autocomplete, images, files, tables и сложные custom blocks добавляются позже через те же schema/transaction contracts.
 
 ## 3. Schema
 
@@ -114,13 +115,15 @@ Stable parent ID является anchor; `pathHint` только ускоряе
 
 ## 7. Commands, transactions и results
 
-Commands v0.1:
+Commands v0.2:
 
 - insert/delete text;
 - split/merge text blocks;
 - set/extend selection;
 - toggle/add/remove mark;
 - set heading level;
+- set block type;
+- replace inline content (text/chips);
 - wrap/lift bullet or ordered list;
 - insert/remove/move block;
 - undo/redo.
@@ -140,6 +143,8 @@ data class EditorChange(
 ```
 
 `changedNodeIds` — часть public integration contract: Compose adapter использует её для granular invalidation. Rejected command не меняет revision, document, selection или history.
+
+`TextHost` — общий logical adapter для paragraph, heading, list item и code block. `MethodeBasicTextField` подключает один surface policy, а `MethodeTextField` проходит hosts в document order.
 
 ## 8. History
 
@@ -183,6 +188,13 @@ Core modes: `editable`, `readOnly`, `restricted`. `commentOnly`, `suggestion`, `
 Placeholder, search highlights, remote cursors, diagnostics и autocomplete preview являются decorations. Они map через transactions, но не сериализуются в document.
 
 ## 12. Compose adapter
+
+Public editing surfaces use the same session:
+
+```kotlin
+MethodeBasicTextField(basicState) // one logical surface, marks/chips/lists
+MethodeTextField(documentState)   // heterogeneous document, cross-block editing
+```
 
 ```kotlin
 val state = rememberMethodeEditorState(

@@ -3,6 +3,8 @@ package dev.methode.editor.format.json
 import dev.methode.editor.core.AllowAllPolicy
 import dev.methode.editor.core.Bold
 import dev.methode.editor.core.BulletListNode
+import dev.methode.editor.core.ChipNode
+import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.Diagnostic
 import dev.methode.editor.core.DiagnosticCode
 import dev.methode.editor.core.DiagnosticSeverity
@@ -41,6 +43,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 public object CanonicalJsonFormat {
     public const val id: String = "methode:canonical-json"
@@ -167,6 +170,11 @@ public object CanonicalJsonFormat {
                 json.requiredInt("level", path),
                 decodeInlineContent(json.requiredArray("content", path), "$path.content"),
             )
+            "core:code-block" -> CodeBlockNode(
+                json.requiredNodeId(path),
+                decodeInlineContent(json.requiredArray("content", path), "$path.content"),
+                json.optionalString("language", path),
+            )
             "core:bullet-list" -> BulletListNode(
                 json.requiredNodeId(path),
                 json.requiredArray("items", path).mapIndexed { index, item -> decodeListItem(item.asObject("$path.items[$index]"), "$path.items[$index]") },
@@ -203,6 +211,15 @@ public object CanonicalJsonFormat {
             json["marks"]?.let { marks ->
                 marks.asArray("$path.marks").mapIndexed { index, mark -> decodeMark(mark.asObject("$path.marks[$index]"), "$path.marks[$index]") }
             }.orEmpty(),
+        )
+        "core:chip" -> ChipNode(
+            id = json.requiredNodeId(path),
+            label = json.requiredString("label", path),
+            payload = json["payload"]?.asObject("$path.payload")?.mapValues { (_, value) ->
+                value.asPrimitive("$path.payload").content
+            }.orEmpty(),
+            chipType = json.optionalString("chipType", path)?.asTypeId("$path.chipType")
+                ?: dev.methode.editor.core.BuiltInTypes.chip,
         )
         else -> decodeUnknown(json, path, NodeKind.INLINE)
     }
@@ -243,6 +260,12 @@ public object CanonicalJsonFormat {
             put("level", node.level)
             putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
         }
+        is CodeBlockNode -> buildJsonObject {
+            put("type", "core:code-block")
+            put("id", node.id.value)
+            node.language?.let { put("language", it) }
+            putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
+        }
         is BulletListNode -> buildJsonObject {
             put("type", "core:bullet-list")
             put("id", node.id.value)
@@ -263,6 +286,15 @@ public object CanonicalJsonFormat {
             put("type", "core:text")
             put("text", node.text)
             if (node.marks.isNotEmpty()) putJsonArray("marks") { node.marks.forEach { add(markElement(it)) } }
+        }
+        is ChipNode -> buildJsonObject {
+            put("type", "core:chip")
+            put("id", node.id.value)
+            put("label", node.label)
+            if (node.chipType != dev.methode.editor.core.BuiltInTypes.chip) put("chipType", node.chipType.value)
+            if (node.payload.isNotEmpty()) {
+                putJsonObject("payload") { node.payload.forEach { (key, value) -> put(key, value) } }
+            }
         }
         else -> error("Unsupported rich-text node: ${node.type}")
     }
@@ -299,10 +331,12 @@ public object CanonicalJsonFormat {
         is DocumentNode -> node.content.flatMap(::unknownRawDiagnostics)
         is ParagraphNode -> node.content.flatMap(::unknownRawDiagnostics)
         is HeadingNode -> node.content.flatMap(::unknownRawDiagnostics)
+        is CodeBlockNode -> node.content.flatMap(::unknownRawDiagnostics)
         is BulletListNode -> node.items.flatMap(::unknownRawDiagnostics)
         is OrderedListNode -> node.items.flatMap(::unknownRawDiagnostics)
         is ListItemNode -> node.content.flatMap(::unknownRawDiagnostics)
         is TextNode -> emptyList()
+        is ChipNode -> emptyList()
         else -> emptyList()
     }
 

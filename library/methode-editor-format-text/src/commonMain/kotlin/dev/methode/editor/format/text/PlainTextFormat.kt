@@ -1,6 +1,8 @@
 package dev.methode.editor.format.text
 
 import dev.methode.editor.core.BulletListNode
+import dev.methode.editor.core.ChipNode
+import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.OrderedListNode
@@ -27,6 +29,7 @@ public object PlainTextFormat {
     private fun renderBlock(node: RichTextNode, indent: String): List<String> = when (node) {
         is ParagraphNode -> listOf(indent + inlineText(node.content))
         is HeadingNode -> listOf(indent + "#".repeat(node.level.coerceIn(1, 6)) + " " + inlineText(node.content))
+        is CodeBlockNode -> listOf(indent + inlineText(node.content))
         is BulletListNode -> node.items.flatMap { renderListItem(it, indent, "- ") }
         is OrderedListNode -> node.items.flatMapIndexed { index, item ->
             renderListItem(item, indent, "${node.start + index}. ")
@@ -46,6 +49,7 @@ public object PlainTextFormat {
     private fun inlineText(nodes: List<RichTextNode>): String = nodes.joinToString(separator = "") {
         when (it) {
             is TextNode -> it.text
+            is ChipNode -> it.label
             else -> ""
         }
     }

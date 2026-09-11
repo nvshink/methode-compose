@@ -27,6 +27,13 @@ Screenshot tests не заменяют editing behavior tests.
 
 ## 3. IME/input matrix
 
+Для v0.2 матрица разделяется на два surface-а:
+
+- `MethodeBasicTextField`: marks, chips, bullet/ordered lists, выход из пустого item, запрет code/custom block и отсутствие cross-block selection;
+- `MethodeTextField`: paragraph → code → ordered list, cross-block Enter/Backspace/Delete/стрелки, code newline, block renderer registry и focus restoration.
+
+Оба surface-а проверяются на одной core model, но с отдельными capability policies.
+
 Android: Gboard, Samsung Keyboard, CJK, emoji, autocorrect, voice and hardware keyboard.
 
 iOS: marked text, autocorrection, dictation, emoji, software/hardware keyboard.
@@ -50,7 +57,7 @@ Web/Wasm: Chromium, Firefox and Safari where supported by the published target b
 
 ## 5. Clipboard and formats
 
-v0.1 tests internal JSON fragment and plain text on every target. Later adapters add Markdown/HTML source corpus, sanitization, losses, unknown nodes and source ranges.
+v0.2 tests internal JSON fragment/plain text, atomic chip payloads and code blocks on every target. Later adapters add Markdown/HTML source corpus, sanitization, losses, unknown nodes and source ranges.
 
 Canonical/clipboard inputs enforce depth/size limits. Unsafe URL, executable HTML/SVG, host command или malformed internal fragment не достигают committed document.
 
