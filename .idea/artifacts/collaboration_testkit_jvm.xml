@@ -1,8 +1,0 @@
-<component name="ArtifactManager">
-  <artifact type="jar" name="collaboration-testkit-jvm">
-    <output-path>$PROJECT_DIR$/library/collaboration-testkit/build/libs</output-path>
-    <root id="archive" name="collaboration-testkit-jvm.jar">
-      <element id="module-output" name="methode-compose.library.collaboration-testkit.jvmMain" />
-    </root>
-  </artifact>
-</component>

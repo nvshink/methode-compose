@@ -1,8 +1,0 @@
-<component name="ArtifactManager">
-  <artifact type="jar" name="document-core">
-    <output-path>$PROJECT_DIR$/library/document-core/build/libs</output-path>
-    <root id="archive" name="document-core.jar">
-      <element id="module-output" name="methode-compose.library.document-core.androidMain" />
-    </root>
-  </artifact>
-</component>

@@ -1,54 +1,69 @@
-# Implementation Status
+# Текущий статус
 
-## Custom Formats Architectural Stage
+Дата Compose/KMP reset: 2026-09-10.
 
-Completed:
+## Принято
 
-- canonical `EditorDocument`, `DocumentField`, and `RichTextDocument`;
-- paragraph, heading, code, custom, and unknown block nodes;
-- text, token, embed, and unknown inline nodes;
-- typed stable `DocumentId`, `NodeId`, and `FieldKey`;
-- parser-neutral `DocumentValue` payloads and metadata;
-- schema, diagnostics, source-map, encode/decode result contracts;
-- in-memory schema registry and reusable rich-text schema implementation;
-- capability-aware editor command filtering through schema + format capabilities;
-- `DocumentFormatAdapter<Source>` and capability declaration;
-- `DocumentStorageAdapter<Key, Stored>` with optimistic revision results;
-- host-side UTF-8 file storage adapter with conflict detection;
-- host-side SQLite JSON-blob storage adapter with conflict detection;
-- canonical transactions, selection, undo, and redo;
-- Markdown adapter implemented through `DocumentFormatAdapter<String>`;
-- JSON adapter implemented through `DocumentFormatAdapter<JsonElement>`;
-- explicit JSON block/inline codec registry with unknown-node fallback;
-- semantic JSON round-trip tests and unknown-payload preservation tests;
-- source ranges and limited stable-ID reuse during Markdown decode;
-- collaboration core detached from Markdown and switched to canonical mutations;
-- structured Android editor sample switched from a Markdown-like string to `DocumentEditorState`;
-- unknown/custom block placeholder in Compose;
-- architecture guide and ADR-002.
+- продукт называется Methode Compose Editor;
+- implementation — full KMP rewrite, не рефакторинг текущего prototype;
+- pure `commonMain` core не зависит от Compose;
+- Compose Multiplatform surface first-class для Android, iOS, Desktop/JVM и Web/Wasm;
+- editing topology — block-based hybrid;
+- base Compose artifact Foundation-only;
+- первый release — basic rich text с cross-block editing;
+- v0.1 formats — canonical JSON и plain text;
+- compatibility со старым Kotlin API и JSON отсутствует;
+- ADR-004 supersedes web-first ADR-003.
 
-Verified:
+## Реальный код сейчас
 
-- `document-core`, `document-markdown`, `collaboration-core`, and `collaboration-testkit` JVM tests;
-- `document-compose` JVM compilation;
-- Android sample `assembleDebug`.
+Legacy KMP prototype удалён из active source graph на M3 cutover. Его
+semantic/JSON/regression corpus сохранён verbatim в
+[`legacy-fixtures/`](../legacy-fixtures/), а финальная implementation доступна
+через Git history/tag `legacy-kmp-prototype-final`.
 
-## Current Limitations
+Active graph содержит только новые `methode-editor-*` модули и
+multiplatform sample `samples/composeApp`.
 
-- Markdown parsing is intentionally minimal: paragraphs and ATX headings are decoded; it is not CommonMark-complete.
-- Markdown encode rejects unsupported custom/unknown blocks. A future extension syntax is required for lossless format-specific preservation.
-- Stable-ID reuse currently matches blocks by position and semantic text. A source-range and neighbor-aware matcher is still needed.
-- No production node migrations exist yet beyond codec hooks.
-- No PostgreSQL or REST storage adapters exist yet.
-- Undo/redo snapshots are in-memory and unbounded.
-- Collection fields do not yet carry item identity independently of nested field keys.
-- Compose editing currently flattens supported block inline content to plain text when edited.
-- Collaboration replacement mutations are coarse-grained; convergence and remote transaction rebasing are not implemented.
+## Что ещё не существует
 
-## Next Stages
+- production remote publication credentials/repository endpoint;
+- manual device accessibility and screen-reader evidence;
+- full external-consumer matrix on every published target.
 
-1. Expand transaction operations for inline edits, split/merge, tokens, marks, and attributes.
-2. Replace the Markdown characterization parser with a complete parser and controlled raw/rendered mode switching.
-3. Add migration packs and compatibility fixtures for versioned JSON documents.
-4. Add richer schema packs for concrete DTO/document families and field-level normalization rules.
-5. Add PostgreSQL and REST storage adapters.
+## Phase 1 / Новый KMP workspace
+
+Созданы новые независимые модули:
+
+- `methode-editor-core`;
+- `methode-editor-format-json`;
+- `methode-editor-format-text`;
+- `methode-editor-testing`;
+- `methode-editor-compose`;
+- `samples/composeApp`.
+
+Pure-Kotlin модули настроены на Android KMP library, iOS device/simulator,
+JVM и Wasm. Compose surface использует только Runtime, Foundation и UI;
+Material 3 подключён только в sample. Новые модули не зависят от legacy
+`token-*`, `document-*` или `collaboration-*`.
+
+Минимальные public entry points и smoke tests добавлены как foundation для
+следующего vertical slice. Проверены JVM tests, Android, Desktop/JVM, iOS
+Arm64 cross-compilation и Wasm compilation. `iosX64` оставлен только в
+pure-Kotlin модулях, поскольку текущие Compose UI artifacts не публикуются
+для этого simulator target.
+
+## Текущая фаза
+
+**Phase 1 / New KMP workspace: complete.**
+
+Документационное направление обновлено; green legacy report, fixture manifest,
+production-data decision и tag `legacy-kmp-prototype-final` зафиксированы в
+[legacy-baseline.md](legacy-baseline.md).
+
+## Следующий разрешённый changeset
+
+После `0.1.0-preview` — только release follow-ups: credentialed remote
+publication, device evidence и новые features по отдельному versioned plan.
+
+Источники правды: [ADR-004](adr/ADR-004-compose-multiplatform-reset.md), [architecture](architecture.md), [rewrite plan](migration-plan.md), [implementation plan](implementation-plan.md), [quality plan](quality-plan.md).

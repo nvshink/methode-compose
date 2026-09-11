@@ -1,0 +1,8 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="methode-editor-compose-jvm-0.1.0-preview">
+    <output-path>$PROJECT_DIR$/library/methode-editor-compose/build/libs</output-path>
+    <root id="archive" name="methode-editor-compose-jvm-0.1.0-preview.jar">
+      <element id="module-output" name="methode-compose.library.methode-editor-compose.jvmMain" />
+    </root>
+  </artifact>
+</component>

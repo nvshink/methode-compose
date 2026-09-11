@@ -10,18 +10,13 @@
           <set>
             <option value="$PROJECT_DIR$" />
             <option value="$PROJECT_DIR$/library" />
-            <option value="$PROJECT_DIR$/library/collaboration-core" />
-            <option value="$PROJECT_DIR$/library/collaboration-testkit" />
-            <option value="$PROJECT_DIR$/library/document-compose" />
-            <option value="$PROJECT_DIR$/library/document-core" />
-            <option value="$PROJECT_DIR$/library/document-json" />
-            <option value="$PROJECT_DIR$/library/document-markdown" />
-            <option value="$PROJECT_DIR$/library/document-storage-file" />
-            <option value="$PROJECT_DIR$/library/document-storage-sqlite" />
-            <option value="$PROJECT_DIR$/library/token-compose" />
-            <option value="$PROJECT_DIR$/library/token-core" />
+            <option value="$PROJECT_DIR$/library/methode-editor-compose" />
+            <option value="$PROJECT_DIR$/library/methode-editor-core" />
+            <option value="$PROJECT_DIR$/library/methode-editor-format-json" />
+            <option value="$PROJECT_DIR$/library/methode-editor-format-text" />
+            <option value="$PROJECT_DIR$/library/methode-editor-testing" />
             <option value="$PROJECT_DIR$/samples" />
-            <option value="$PROJECT_DIR$/samples/androidApp/app" />
+            <option value="$PROJECT_DIR$/samples/composeApp" />
           </set>
         </option>
       </GradleProjectSettings>

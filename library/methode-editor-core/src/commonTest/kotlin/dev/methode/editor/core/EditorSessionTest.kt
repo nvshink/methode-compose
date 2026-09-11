@@ -1,0 +1,277 @@
+package dev.methode.editor.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
+
+class EditorSessionTest {
+    private val blockId = NodeId("p1")
+    private val document = RichTextDocument(
+        DocumentId("doc"),
+        listOf(ParagraphNode(blockId, listOf(TextNode("Hello")))),
+    )
+
+    @Test
+    fun insertChangesOnlyTheEditedBlockAndNotifiesSubscribers() {
+        val position = TextPosition(blockId, 5)
+        val session = EditorSession.create(document, selection = EditorSelection.Text(position, position))
+        var notifications = 0
+        val subscription = session.subscribe { notifications++ }
+
+        val result = session.dispatch(EditorCommand.InsertText("!"))
+
+        assertIs<DispatchResult.Applied>(result)
+        assertEquals("Hello!", text(session.snapshot.document))
+        assertEquals(setOf(blockId), result.change.changedNodeIds)
+        assertEquals(EditorSelection.Text(TextPosition(blockId, 6), TextPosition(blockId, 6)), session.snapshot.selection)
+        assertEquals(1, notifications)
+        subscription.close()
+        session.close()
+    }
+
+    @Test
+    fun replaceTextIsOneMinimalTransaction() {
+        val session = EditorSession.create(
+            document,
+            selection = EditorSelection.Text(TextPosition(blockId, 1), TextPosition(blockId, 4)),
+        )
+
+        val result = assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.ReplaceText("i", TextPosition(blockId, 1), TextPosition(blockId, 4))))
+
+        assertEquals("Hio", text(session.snapshot.document))
+        assertEquals(setOf(blockId), result.change.changedNodeIds)
+        assertEquals(EditorSelection.Text(TextPosition(blockId, 2), TextPosition(blockId, 2)), session.snapshot.selection)
+    }
+
+    @Test
+    fun rejectedTransactionIsAtomic() {
+        val session = EditorSession.create(
+            document,
+            constraints = EditorConstraints(maxCharacters = 5),
+            selection = EditorSelection.Text(TextPosition(blockId, 5), TextPosition(blockId, 5)),
+        )
+        val before = session.snapshot
+
+        val result = session.dispatch(EditorCommand.InsertText("!"))
+
+        assertIs<DispatchResult.Rejected>(result)
+        assertEquals(before, session.snapshot)
+        assertEquals(EditorTransactionState.REJECTED, result.reason.transaction?.state)
+    }
+
+    @Test
+    fun undoAndRedoRestoreDocumentAndSelection() {
+        val start = TextPosition(blockId, 2)
+        val session = EditorSession.create(document, selection = EditorSelection.Text(start, start))
+        session.dispatch(EditorCommand.InsertText("X"))
+        val afterInsert = session.snapshot
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertEquals(document, session.snapshot.document)
+        assertEquals(EditorSelection.Text(start, start), session.snapshot.selection)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Redo))
+        assertEquals(afterInsert.document, session.snapshot.document)
+        assertEquals(afterInsert.selection, session.snapshot.selection)
+    }
+
+    @Test
+    fun crossBlockDeleteMapsCaretToStartAndTouchesBothBlocks() {
+        val secondId = NodeId("p2")
+        val second = ParagraphNode(secondId, listOf(TextNode("World")))
+        val start = TextPosition(blockId, 2)
+        val end = TextPosition(secondId, 3)
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("doc"), listOf(document.blocks.first(), second)),
+            selection = EditorSelection.Text(start, end),
+        )
+
+        val result = session.dispatch(EditorCommand.DeleteText())
+
+        assertIs<DispatchResult.Applied>(result)
+        assertEquals("Held", text(session.snapshot.document))
+        assertEquals(setOf(blockId, secondId), result.change.changedNodeIds)
+        assertEquals(EditorSelection.Text(TextPosition(blockId, 2), TextPosition(blockId, 2)), session.snapshot.selection)
+        assertEquals(1, session.snapshot.document.blocks.size)
+    }
+
+    @Test
+    fun splitMergeAndListCommandsKeepTheDocumentValid() {
+        val session = EditorSession.create(document, selection = EditorSelection.Text(TextPosition(blockId, 2), TextPosition(blockId, 2)))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SplitBlock(blockId, 2, NodeId("p2"))))
+        assertTrue(session.snapshot.document.validate().isValid)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MergeBlock(blockId, NodeId("p2"))))
+        assertEquals("Hello", text(session.snapshot.document))
+
+        val listId = NodeId("list")
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.WrapList(blockId, listId = listId)))
+        assertTrue(session.snapshot.document.validate().isValid)
+        val itemId = (session.snapshot.document.blocks.single() as BulletListNode).items.single().id
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.LiftListItem(itemId)))
+        assertEquals("Hello", text(session.snapshot.document))
+    }
+
+    @Test
+    fun marksAndLinksOnlyRewriteTheSelectedRange() {
+        val selection = EditorSelection.Text(TextPosition(blockId, 1), TextPosition(blockId, 4))
+        val session = EditorSession.create(document, selection = selection)
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.ToggleMark(Bold)))
+        assertEquals(
+            listOf(TextNode("H"), TextNode("ell", listOf(Bold)), TextNode("o")),
+            (session.snapshot.document.blocks.single() as ParagraphNode).content,
+        )
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SetLink("https://example.com")))
+        val content = (session.snapshot.document.blocks.single() as ParagraphNode).content
+        assertTrue(content.filterIsInstance<TextNode>().single { it.text == "ell" }.marks.any { it is Link })
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.RemoveLink()))
+        val unlinked = (session.snapshot.document.blocks.single() as ParagraphNode).content
+        assertTrue(unlinked.filterIsInstance<TextNode>().single { it.text == "ell" }.marks.none { it is Link })
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun splitAndMergeWorkInsideAListItem() {
+        val firstId = NodeId("list-text-1")
+        val secondId = NodeId("list-text-2")
+        val list = BulletListNode(
+            NodeId("list"),
+            listOf(ListItemNode(NodeId("item"), listOf(
+                ParagraphNode(firstId, listOf(TextNode("abcd"))),
+            ))),
+        )
+        val session = EditorSession.create(RichTextDocument(DocumentId("doc"), listOf(list)))
+
+        val splitResult = session.dispatch(EditorCommand.SplitBlock(firstId, 2, secondId))
+        assertIs<DispatchResult.Applied>(splitResult)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MergeBlock(firstId, secondId)))
+        assertEquals("abcd", text(session.snapshot.document))
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun deterministicFuzzSequenceKeepsAcceptedDocumentsValid() {
+        val session = EditorSession.create(document)
+        var seed = 17
+        repeat(64) {
+            seed = seed * 1_103_515_245 + 12_345
+            val currentText = text(session.snapshot.document)
+            val from = (seed and Int.MAX_VALUE) % (currentText.length + 1)
+            val to = (from + ((seed ushr 4) % 3)).coerceAtMost(currentText.length)
+            val start = TextPosition(blockId, from)
+            val end = TextPosition(blockId, to)
+            val command = when (seed and 3) {
+                0 -> EditorCommand.InsertText("x", start)
+                1 -> EditorCommand.ToggleMark(Bold, EditorSelection.Text(start, end))
+                2 -> EditorCommand.DeleteText(start, end)
+                else -> EditorCommand.SetLink("https://example.com", selection = EditorSelection.Text(start, end))
+            }
+            val result = session.dispatch(command)
+            if (result is DispatchResult.Applied) assertTrue(session.snapshot.document.validate().isValid)
+        }
+    }
+
+    @Test
+    fun backwardCrossBlockSelectionKeepsAnchorHeadAndResolvesInDocumentOrder() {
+        val headingId = NodeId("heading")
+        val itemId = NodeId("item")
+        val itemTextId = NodeId("item-text")
+        val richDocument = RichTextDocument(
+            DocumentId("doc"),
+            listOf(
+                HeadingNode(headingId, 2, listOf(TextNode("שלום"))),
+                BulletListNode(NodeId("list"), listOf(
+                    ListItemNode(itemId, listOf(ParagraphNode(itemTextId, listOf(TextNode("😀 item"))))),
+                )),
+            ),
+        )
+        val selection = EditorSelection.Text(TextPosition(itemTextId, 3), TextPosition(headingId, 1))
+
+        assertEquals(SelectionDirection.BACKWARD, richDocument.selectionDirection(selection))
+        val resolved = richDocument.resolveTextSelection(selection)!!
+        assertEquals(TextPosition(headingId, 1), resolved.start)
+        assertEquals(TextPosition(itemTextId, 3), resolved.end)
+
+        val session = EditorSession.create(richDocument, selection = selection)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteText()))
+        assertEquals(EditorSelection.Text(TextPosition(headingId, 1), TextPosition(headingId, 1)), session.snapshot.selection)
+    }
+
+    @Test
+    fun selectionAndSplitRejectOffsetsInsideSurrogatePairs() {
+        val emojiDocument = RichTextDocument(
+            DocumentId("doc"),
+            listOf(ParagraphNode(blockId, listOf(TextNode("a😀b")))),
+        )
+        val session = EditorSession.create(emojiDocument)
+
+        val selectionResult = session.dispatch(
+            EditorCommand.SetSelection(EditorSelection.Text(TextPosition(blockId, 2), TextPosition(blockId, 2))),
+        )
+        assertIs<DispatchResult.Rejected>(selectionResult)
+        assertEquals(DiagnosticCode.INVALID_TEXT_BOUNDARY, selectionResult.reason.reason.code)
+
+        val splitResult = session.dispatch(EditorCommand.SplitBlock(blockId, 2, NodeId("split")))
+        assertIs<DispatchResult.Rejected>(splitResult)
+        assertEquals(DiagnosticCode.INVALID_TEXT_BOUNDARY, splitResult.reason.reason.code)
+        assertEquals(0L, session.snapshot.revision)
+    }
+
+    @Test
+    fun removedOffscreenAnchorFallsBackToNearestSurvivingBlockWithDiagnostic() {
+        val secondId = NodeId("p2")
+        val thirdId = NodeId("p3")
+        val session = EditorSession.create(
+            RichTextDocument(
+                DocumentId("doc"),
+                listOf(
+                    ParagraphNode(blockId, listOf(TextNode("one"))),
+                    ParagraphNode(secondId, listOf(TextNode("two"))),
+                    ParagraphNode(thirdId, listOf(TextNode("three"))),
+                ),
+            ),
+            selection = EditorSelection.Text(TextPosition(thirdId, 2), TextPosition(thirdId, 2)),
+        )
+
+        val result = assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteBlock(thirdId)))
+
+        assertEquals(EditorSelection.Text(TextPosition(secondId, 3), TextPosition(secondId, 3)), session.snapshot.selection)
+        assertEquals(listOf(DiagnosticCode.SELECTION_FALLBACK), result.change.selectionDiagnostics.map(Diagnostic::code))
+    }
+
+    @Test
+    fun consecutiveTypingIsOneUndoStepAndRemoteEditIsNotUndoable() {
+        val session = EditorSession.create(document, selection = EditorSelection.Text(TextPosition(blockId, 0), TextPosition(blockId, 0)))
+        session.dispatch(EditorCommand.InsertText("a"))
+        session.dispatch(EditorCommand.InsertText("b"))
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertEquals("Hello", text(session.snapshot.document))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Redo))
+        assertEquals("abHello", text(session.snapshot.document))
+
+        session.dispatch(EditorCommand.InsertText("!"), TransactionOrigin.REMOTE)
+        assertEquals("ab!Hello", text(session.snapshot.document))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertEquals("!Hello", text(session.snapshot.document))
+
+        val remoteUndo = session.dispatch(EditorCommand.Undo, TransactionOrigin.REMOTE)
+        assertIs<DispatchResult.Rejected>(remoteUndo)
+        assertFalse(text(session.snapshot.document).isEmpty())
+    }
+
+    private fun text(document: RichTextDocument): String = document.root.content.joinToString("") { nodeText(it) }
+
+    private fun nodeText(node: RichTextNode): String = when (node) {
+        is TextNode -> node.text
+        is DocumentNode -> node.content.joinToString("") { nodeText(it) }
+        is ParagraphNode -> node.content.joinToString("") { nodeText(it) }
+        is HeadingNode -> node.content.joinToString("") { nodeText(it) }
+        is BulletListNode -> node.items.joinToString("") { nodeText(it) }
+        is OrderedListNode -> node.items.joinToString("") { nodeText(it) }
+        is ListItemNode -> node.content.joinToString("") { nodeText(it) }
+        is UnknownNode -> ""
+        else -> ""
+    }
+}

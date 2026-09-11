@@ -1,0 +1,6 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="methode-editor-format-json-wasm-js">
+    <output-path>$PROJECT_DIR$/library/methode-editor-format-json/build/libs</output-path>
+    <root id="archive" name="methode-editor-format-json-wasm-js.jar" />
+  </artifact>
+</component>

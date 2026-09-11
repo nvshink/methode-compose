@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Historical. Its prototype boundaries were superseded by ADR-003; the current architecture is defined by [ADR-004](ADR-004-compose-multiplatform-reset.md).
 
 ## Context
 

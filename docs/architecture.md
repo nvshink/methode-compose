@@ -1,37 +1,125 @@
-# Architecture
+# Целевая архитектура
 
-`methode-compose` split into thin layers. Goal: keep inline-token support light, keep document editor heavy parts isolated.
+## 1. Архитектурная позиция
 
-## Modules
+Methode Compose Editor состоит из pure Kotlin rich-text engine и одного Compose Multiplatform adapter. Универсальность находится в schema, commands, transactions, extensions, formats и platform service contracts; отдельный engine abstraction не создаётся до второй реальной реализации.
 
-- `token-core`: token model, codec, parser, text projection, edit helpers. No Compose dependency.
-- `token-compose`: integration layer for state-based Compose text fields. Must extend standard fields, not replace them.
-- `document-core`: canonical document model, format/storage contracts, schemas, diagnostics, transactions, selection, undo/redo.
-- `document-compose`: rendered editor/viewer shell and renderer registry.
-- `document-markdown`: markdown parser/serializer adapter. No UI.
-- `document-json`: JSON adapter, explicit node codec registry, and unknown-node preservation.
-- `document-storage-file`: host-side UTF-8 file adapter with optimistic revisions.
-- `document-storage-sqlite`: host-side SQLite JSON-blob adapter with optimistic revisions.
-- `collaboration-core`: transport-neutral collaboration contracts and canonical document mutations.
-- `collaboration-testkit`: fake adapters and deterministic fixtures for later convergence tests.
-- `samples/androidApp`: Android entry point and demo surface.
+## 2. Границы состояния
 
-## Boundaries
+```text
+Canonical document  immutable, portable, versioned
+Editor snapshot     selection, active marks, revision
+Compose view state  TextFieldState, focus, IME, viewport, menus
+Collaboration       presence, pending updates, sync status
+```
 
-- `token-core` may be used alone.
-- `token-compose` depends on `token-core`.
-- `document-compose` depends on `document-core`.
-- `document-markdown` depends on `document-core`.
-- `document-json` depends on `document-core`.
-- `collaboration-core` depends on `document-core` and must not depend on format modules.
-- `collaboration-testkit` depends on `collaboration-core` and `document-core`.
-- Android app depends on library modules, never opposite.
+Compose types не появляются в `methode-editor-core`. View state, runtime text buffers и decorations не сериализуются в canonical JSON.
 
-## MVP Rules
+## 3. Поток изменения
 
-- No custom replacement `TextField` for inline tokens.
-- No markdown parser dependency in UI modules.
-- No JSON parser, storage backend, or CRDT dependency in `document-core`.
-- No networking in document model.
-- No mandatory CRDT dependency.
-- Shared code stays in `commonMain` where practical; Android entry point stays separate.
+```text
+Compose input/intent
+  → command
+  → capability/constraint/policy check
+  → transaction
+  → pure reducer
+  → deterministic normalization + schema validation
+  → EditorChange(snapshot, changedNodeIds)
+  → history/collaboration observers
+  → granular Compose update
+```
+
+`EditorChange` сообщает минимум данных для обновления view. UI не мутирует nodes, а format adapter не создаёт пользовательские side effects.
+
+## 4. Целевые модули
+
+```text
+library/
+├── methode-editor-core
+├── methode-editor-compose
+├── methode-editor-format-json
+├── methode-editor-format-text
+├── methode-editor-format-markdown      # v0.2
+├── methode-editor-format-html          # v0.2
+├── methode-editor-collaboration-core   # v0.4
+└── methode-editor-testing
+
+samples/
+└── composeApp
+```
+
+Новый module создаётся только вместе с поведением, test suite и public entry point. Малые built-in nodes/marks остаются в core, пока отдельный dependency boundary не даёт измеримой пользы.
+
+## 5. Dependency rules
+
+- `core` зависит только от KMP-safe libraries и не импортирует Compose, platform UI, formats или CRDT.
+- `compose` зависит от `core` и Compose Foundation/UI/Runtime; Material 3 не входит в base graph.
+- `format-*` зависят от core model/codec contracts, но не от Compose.
+- `collaboration-core` зависит от transaction contracts, но core не зависит от него.
+- `testing` предоставляет reusable contract suites без runtime dependency production artifacts.
+- sample может зависеть от Material 3 и всех демонстрируемых adapters.
+- deep imports, cycles и optional feature dependencies в `methode-editor-compose` запрещены.
+
+## 6. Source-set layout
+
+`commonMain` содержит максимум общей реализации. Targets первой версии:
+
+- Android через KMP Android library target;
+- iOS device/simulator targets;
+- Desktop через JVM target;
+- Web через Wasm browser target.
+
+Platform source sets содержат только clipboard MIME, shortcuts, IME workarounds, drag/drop, pointer/context menu и accessibility glue, которых нет в common Compose API. `expect/actual` не используется для классов без различающегося поведения.
+
+## 7. Public и internal API
+
+Публичны:
+
+- canonical model и schema definitions;
+- `EditorSession`, immutable `EditorSnapshot`, commands, transactions и typed results;
+- selections/positions и `EditorChange.changedNodeIds`;
+- extension, format и collaboration contracts;
+- `MethodeEditorState`, `rememberMethodeEditorState` и `MethodeEditor`;
+- renderer/decorator slots и platform capabilities.
+
+Внутренни:
+
+- storage/layout persistent collections;
+- Compose text-buffer reconciliation;
+- focus requester map, layout coordinates и selection geometry;
+- platform IME workarounds;
+- renderer caches и lazy viewport bookkeeping;
+- future CRDT layout.
+
+## 8. Compose optimization contract
+
+- `MethodeEditorState` имеет stable identity и подписывается на один `EditorSession`.
+- Block state holders keyed by `NodeId`; unchanged holders сохраняют identity.
+- Lazy items используют stable keys и content types.
+- TextField composition не сбрасывается новым snapshot во время активного IME.
+- Transaction result перечисляет changed node IDs; invalidation не сравнивает и не сериализует весь document.
+- Full JSON/plain-text projection не выполняется на input path.
+- Decorations и UI state обновляются независимо от canonical model.
+- Structural sharing может использоваться внутри core, но конкретная collection implementation не является public API.
+
+## 9. Extensions
+
+Model extension и Compose renderer разделены. Pure extension объявляет schema contribution, commands, normalization, validation и codecs. Compose registry сопоставляет namespaced type ID с renderer/input behavior.
+
+Одинаковые IDs или неоднозначная ownership завершают initialization ошибкой. Hooks выполняются в детерминированном порядке. Toolbar и visual design не входят в behavioral extension.
+
+## 10. Storage, network и security
+
+SDK не диктует storage backend. Application сохраняет canonical snapshots или collaboration state. Client policy улучшает UX, но server повторно проверяет permissions.
+
+Canonical JSON, clipboard и remote updates считаются недоверенными: применяются size/depth limits, schema validation, URL/file host policies и safe fallback rendering.
+
+## 11. Отложенные решения
+
+- CRDT engine выбирается после отдельного convergence spike.
+- Material components выделяются только после повторно используемого product behavior.
+- Generic workspace/engine abstractions появляются после второго специализированного engine.
+- Markdown synchronized-source и DOCX не проектируются до устойчивых import/export adapters.
+- Сложная virtualization вводится после benchmark, но block keys и incremental change contract существуют с v0.1.
+
+Действующее решение: [ADR-004](adr/ADR-004-compose-multiplatform-reset.md).

@@ -7,7 +7,7 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
     repositories {
         google()
         mavenCentral()
@@ -20,16 +20,9 @@ plugins {
 
 rootProject.name = "methode-compose"
 
-include(":library:token-core")
-include(":library:token-compose")
-include(":library:document-core")
-include(":library:document-compose")
-include(":library:document-markdown")
-include(":library:document-json")
-include(":library:document-storage-file")
-include(":library:document-storage-sqlite")
-include(":library:collaboration-core")
-include(":library:collaboration-testkit")
-include(":samples:androidApp")
-
-project(":samples:androidApp").projectDir = file("samples/androidApp/app")
+include(":library:methode-editor-core")
+include(":library:methode-editor-format-json")
+include(":library:methode-editor-format-text")
+include(":library:methode-editor-testing")
+include(":library:methode-editor-compose")
+include(":samples:composeApp")

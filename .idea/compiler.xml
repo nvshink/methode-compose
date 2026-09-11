@@ -1,6 +1,39 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="CompilerConfiguration">
-    <bytecodeTargetLevel target="17" />
+    <bytecodeTargetLevel target="21">
+      <module name="methode-compose.library.collaboration-core" target="21" />
+      <module name="methode-compose.library.collaboration-core.jvmMain" target="21" />
+      <module name="methode-compose.library.collaboration-core.jvmTest" target="21" />
+      <module name="methode-compose.library.collaboration-testkit" target="21" />
+      <module name="methode-compose.library.collaboration-testkit.jvmMain" target="21" />
+      <module name="methode-compose.library.collaboration-testkit.jvmTest" target="21" />
+      <module name="methode-compose.library.document-compose" target="21" />
+      <module name="methode-compose.library.document-compose.jvmDev" target="21" />
+      <module name="methode-compose.library.document-compose.jvmMain" target="21" />
+      <module name="methode-compose.library.document-compose.jvmTest" target="21" />
+      <module name="methode-compose.library.document-core" target="21" />
+      <module name="methode-compose.library.document-core.jvmMain" target="21" />
+      <module name="methode-compose.library.document-core.jvmTest" target="21" />
+      <module name="methode-compose.library.document-json" target="21" />
+      <module name="methode-compose.library.document-json.jvmMain" target="21" />
+      <module name="methode-compose.library.document-json.jvmTest" target="21" />
+      <module name="methode-compose.library.document-markdown" target="21" />
+      <module name="methode-compose.library.document-markdown.jvmMain" target="21" />
+      <module name="methode-compose.library.document-markdown.jvmTest" target="21" />
+      <module name="methode-compose.library.document-storage-file" target="21" />
+      <module name="methode-compose.library.document-storage-file.jvmMain" target="21" />
+      <module name="methode-compose.library.document-storage-file.jvmTest" target="21" />
+      <module name="methode-compose.library.document-storage-sqlite" target="21" />
+      <module name="methode-compose.library.document-storage-sqlite.jvmMain" target="21" />
+      <module name="methode-compose.library.document-storage-sqlite.jvmTest" target="21" />
+      <module name="methode-compose.library.token-compose" target="21" />
+      <module name="methode-compose.library.token-compose.jvmDev" target="21" />
+      <module name="methode-compose.library.token-compose.jvmMain" target="21" />
+      <module name="methode-compose.library.token-compose.jvmTest" target="21" />
+      <module name="methode-compose.library.token-core" target="21" />
+      <module name="methode-compose.library.token-core.jvmMain" target="21" />
+      <module name="methode-compose.library.token-core.jvmTest" target="21" />
+    </bytecodeTargetLevel>
   </component>
 </project>

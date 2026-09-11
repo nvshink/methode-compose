@@ -1,6 +1,0 @@
-<component name="ArtifactManager">
-  <artifact type="jar" name="document-storage-sqlite">
-    <output-path>$PROJECT_DIR$/library/document-storage-sqlite/build/libs</output-path>
-    <root id="archive" name="document-storage-sqlite.jar" />
-  </artifact>
-</component>

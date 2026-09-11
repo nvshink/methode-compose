@@ -1,0 +1,91 @@
+package dev.methode.editor.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class RichTextModelTest {
+    @Test
+    fun defaultSchemaCompiles() {
+        val result = SchemaCompiler.compile(RichTextSchemas.richText)
+
+        assertTrue(result is SchemaCompilationResult.Success)
+        assertEquals(SchemaRef("methode:rich-text", 1), result.getOrThrow().ref)
+    }
+
+    @Test
+    fun invalidSchemaReturnsTypedDiagnostics() {
+        val schema = richTextSchema(SchemaId("not-namespaced"), 0) {
+            nodes(NodeDefinition(TypeId("vendor:root"), NodeKind.BLOCK, setOf(TypeId("vendor:missing"))))
+        }
+
+        val result = SchemaCompiler.compile(schema)
+        assertTrue(result is SchemaCompilationResult.Failure)
+        assertTrue(result.diagnostics.any { it.code == DiagnosticCode.INVALID_TYPE_ID })
+        assertTrue(result.diagnostics.any { it.code == DiagnosticCode.INVALID_VERSION })
+        assertTrue(result.diagnostics.any { it.code == DiagnosticCode.MISSING_ROOT })
+        assertTrue(result.diagnostics.any { it.code == DiagnosticCode.UNKNOWN_TYPE_REFERENCE })
+    }
+
+    @Test
+    fun normalizationIsIdempotentAndPreservesIds() {
+        val document = RichTextDocument(
+            id = DocumentId("doc-1"),
+            root = DocumentNode(listOf(
+                HeadingNode(
+                    id = NodeId("heading-1"),
+                    level = 9,
+                    content = listOf(
+                        TextNode("a", listOf(Bold, Bold)),
+                        TextNode("b", listOf(Bold)),
+                        TextNode("", listOf(Italic)),
+                    ),
+                ),
+            )),
+        )
+
+        val once = DocumentNormalizer.normalize(document).document
+        val twice = DocumentNormalizer.normalize(once).document
+        assertEquals(once, twice)
+        assertEquals(NodeId("heading-1"), (once.blocks.single() as HeadingNode).id)
+        assertEquals(6, (once.blocks.single() as HeadingNode).level)
+        assertEquals("ab", ((once.blocks.single() as HeadingNode).content.single() as TextNode).text)
+    }
+
+    @Test
+    fun validatorRejectsDuplicateIdsAndPreservesValidUnknownNode() {
+        val unknown = UnknownNode(
+            id = NodeId("extension-1"),
+            type = TypeId("vendor:callout"),
+            rawJson = "{\"type\":\"vendor:callout\",\"id\":\"extension-1\"}",
+        )
+        val document = RichTextDocument(
+            id = DocumentId("doc-1"),
+            root = DocumentNode(listOf(
+                ParagraphNode(NodeId("same"), listOf(TextNode("one"))),
+                ParagraphNode(NodeId("same"), listOf(unknown)),
+            )),
+        )
+
+        val result = SchemaValidator.validate(document)
+        assertFalse(result.isValid)
+        assertTrue(result.diagnostics.any { it.code == DiagnosticCode.DUPLICATE_NODE_ID })
+        assertFalse(result.diagnostics.any { it.code == DiagnosticCode.MALFORMED_UNKNOWN_EXTENSION })
+        assertEquals(unknown.rawJson, (document.blocks[1] as ParagraphNode).content.single().let { (it as UnknownNode).rawJson })
+    }
+
+    @Test
+    fun unknownNodeWithMalformedPayloadIsInvalidInsteadOfDropped() {
+        val document = RichTextDocument(
+            id = DocumentId("doc-1"),
+            root = DocumentNode(listOf(
+                UnknownNode(NodeId("extension-1"), TypeId("vendor:callout"), "not-json"),
+            )),
+        )
+
+        val result = SchemaValidator.validate(document)
+        assertTrue(result.diagnostics.any { it.code == DiagnosticCode.MALFORMED_UNKNOWN_EXTENSION })
+        assertEquals("not-json", (DocumentNormalizer.normalize(document).document.root.content.single() as UnknownNode).rawJson)
+    }
+}

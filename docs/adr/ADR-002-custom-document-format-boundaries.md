@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Historical. Its prototype API is not retained; current canonical/adapter boundaries are restated by [ADR-004](ADR-004-compose-multiplatform-reset.md) and [formats.md](../formats.md).
 
 ## Context
 

@@ -1,0 +1,8 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="methode-editor-format-json-jvm-0.1.0-preview">
+    <output-path>$PROJECT_DIR$/library/methode-editor-format-json/build/libs</output-path>
+    <root id="archive" name="methode-editor-format-json-jvm-0.1.0-preview.jar">
+      <element id="module-output" name="methode-compose.library.methode-editor-format-json.jvmMain" />
+    </root>
+  </artifact>
+</component>

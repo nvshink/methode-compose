@@ -1,6 +1,0 @@
-<component name="ArtifactManager">
-  <artifact type="jar" name="document-json-jvm">
-    <output-path>$PROJECT_DIR$/library/document-json/build/libs</output-path>
-    <root id="archive" name="document-json-jvm.jar" />
-  </artifact>
-</component>

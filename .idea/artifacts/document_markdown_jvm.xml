@@ -1,8 +1,0 @@
-<component name="ArtifactManager">
-  <artifact type="jar" name="document-markdown-jvm">
-    <output-path>$PROJECT_DIR$/library/document-markdown/build/libs</output-path>
-    <root id="archive" name="document-markdown-jvm.jar">
-      <element id="module-output" name="methode-compose.library.document-markdown.jvmMain" />
-    </root>
-  </artifact>
-</component>
