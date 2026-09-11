@@ -144,7 +144,10 @@ data class EditorChange(
 
 `changedNodeIds` — часть public integration contract: Compose adapter использует её для granular invalidation. Rejected command не меняет revision, document, selection или history.
 
-`TextHost` — общий logical adapter для paragraph, heading, list item и code block. `MethodeBasicTextField` подключает один surface policy, а `MethodeTextField` проходит hosts в document order.
+`TextHost` — общий logical adapter для paragraph, heading, list item и code block.
+`EditorTextController` проходит hosts в document order и предоставляет UI-neutral
+состояние текста. `MethodeBasicTextField` подключает один surface policy, а
+`MethodeTextField` использует тот же controller для heterogeneous document.
 
 ## 8. History
 
@@ -197,12 +200,23 @@ MethodeTextField(documentState)   // heterogeneous document, cross-block editing
 ```
 
 ```kotlin
-val state = rememberMethodeEditorState(
-    initialDocument = document,
-    preset = RichTextPreset,
-)
-
-MethodeEditor(state)
+val state = rememberMethodeTextFieldState(document)
+MethodeTextField(state)
 ```
 
-`MethodeEditorState` имеет stable identity, владеет subscription к `EditorSession`, хранит view-only focus/composition/viewport state и per-block text buffers. Он предоставляет commands/capabilities UI, но не разрешает прямой setter canonical document, кроме explicit reset/load без undo entry.
+`EditorTextController` — нейтральная прослойка для собственного UI:
+
+```kotlin
+val controller = EditorTextController(session)
+val host = controller.host(hostId)
+controller.applyTextChange(
+    hostId,
+    text = widgetText,
+    selection = EditorTextRange(selectionStart, selectionEnd),
+    composing = isComposing,
+)
+```
+
+`MethodeEditorState` имеет stable identity и является Compose adapter над
+controller. Он хранит только view-only focus/viewport state и per-block
+`TextFieldState`; прямого setter canonical document нет.

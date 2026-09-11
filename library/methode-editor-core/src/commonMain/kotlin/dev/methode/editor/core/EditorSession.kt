@@ -832,12 +832,6 @@ private data class TextRange(val start: TextPosition, val end: TextPosition, val
     }
 }
 
-/** A logical editable host inside a document, independent of any UI text field. */
-public data class TextHost(
-    public val id: NodeId,
-    public val content: List<RichTextNode>,
-)
-
 private fun resolveRange(document: RichTextDocument, selection: EditorSelection.Text): TextRange? {
     val hosts = textHosts(document.root)
     if (hosts.none { it.id == selection.anchor.parentId } || hosts.none { it.id == selection.head.parentId }) return null
@@ -1085,27 +1079,6 @@ private fun firstTextHost(node: RichTextNode): IdentifiedNode? = when (node) {
     is CodeBlockNode -> node
     is ListItemNode -> node.content.firstNotNullOfOrNull(::firstTextHost)
     else -> null
-}
-
-private fun textHosts(node: RichTextNode): List<TextHost> = when (node) {
-    is DocumentNode -> node.content.flatMap(::textHosts)
-    is ParagraphNode -> listOf(TextHost(node.id, node.content))
-    is HeadingNode -> listOf(TextHost(node.id, node.content))
-    is CodeBlockNode -> listOf(TextHost(node.id, node.content))
-    is BulletListNode -> node.items.flatMap(::textHosts)
-    is OrderedListNode -> node.items.flatMap(::textHosts)
-    is ListItemNode -> node.content.flatMap(::textHosts)
-    else -> emptyList()
-}
-
-private fun inlineText(content: List<RichTextNode>): String = buildString {
-    content.forEach { node ->
-        when (node) {
-            is TextNode -> append(node.text)
-            is ChipNode -> append('\uFFFC')
-            else -> Unit
-        }
-    }
 }
 
 private fun inlineLength(node: RichTextNode): Int = when (node) {

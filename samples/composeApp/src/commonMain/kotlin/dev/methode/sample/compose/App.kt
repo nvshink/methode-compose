@@ -87,6 +87,7 @@ import dev.methode.editor.core.RichTextNode
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
 import dev.methode.editor.core.TypeId
+import dev.methode.editor.core.textHosts
 import dev.methode.editor.format.json.CanonicalJsonFormat
 import dev.methode.editor.format.text.PlainTextFormat
 
@@ -146,7 +147,7 @@ fun App() {
     }
 
     fun selectAll() {
-        val hosts = textHosts(activeState.document)
+        val hosts = activeState.document.textHosts()
         val first = hosts.firstOrNull() ?: return
         val last = hosts.lastOrNull() ?: return
         activeState.setSelection(EditorSelection.Text(TextPosition(first.id, 0), TextPosition(last.id, last.text.length)))
@@ -379,8 +380,6 @@ private fun newBlock(type: NewBlockType, revision: Long): BlockNode {
     }
 }
 
-private data class TextHost(val id: NodeId, val text: String)
-
 private class SampleClipboardAdapter(private val onWrite: (MethodeEditorClipboardContent) -> Unit) : MethodeEditorClipboardAdapter {
     private var value: MethodeEditorClipboardContent? = null
     override fun write(content: MethodeEditorClipboardContent) { value = content; onWrite(content) }
@@ -389,33 +388,9 @@ private class SampleClipboardAdapter(private val onWrite: (MethodeEditorClipboar
 }
 
 private fun initialSelection(document: RichTextDocument): EditorSelection {
-    val host = textHosts(document).first()
+    val host = document.textHosts().first()
     val position = TextPosition(host.id, 0)
     return EditorSelection.Text(position, position)
-}
-
-private fun textHosts(document: RichTextDocument): List<TextHost> = buildList {
-    fun visit(node: RichTextNode) {
-        when (node) {
-            is ParagraphNode -> add(TextHost(node.id, inlineText(node.content)))
-            is HeadingNode -> add(TextHost(node.id, inlineText(node.content)))
-            is CodeBlockNode -> add(TextHost(node.id, inlineText(node.content)))
-            is BulletListNode -> node.items.forEach(::visit)
-            is OrderedListNode -> node.items.forEach(::visit)
-            is ListItemNode -> node.content.forEach(::visit)
-            is DocumentNode -> node.content.forEach(::visit)
-            else -> Unit
-        }
-    }
-    visit(document.root)
-}
-
-private fun inlineText(nodes: List<RichTextNode>): String = nodes.joinToString("") { node ->
-    when (node) {
-        is TextNode -> node.text
-        is ChipNode -> node.label
-        else -> ""
-    }
 }
 
 private fun selectedTopLevelBlockIds(editor: MethodeEditorState): List<NodeId> {

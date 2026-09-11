@@ -9,6 +9,7 @@ Methode Compose Editor состоит из pure Kotlin rich-text engine и дв�
 ```text
 Canonical document  immutable, portable, versioned
 Editor snapshot     selection, active marks, revision
+Editor text bridge  UI-neutral hosts, text input, composition, selection
 Compose view state  TextFieldState, focus, IME, viewport, menus
 Collaboration       presence, pending updates, sync status
 ```
@@ -18,7 +19,8 @@ Compose types не появляются в `methode-editor-core`. View state, ru
 ## 3. Поток изменения
 
 ```text
-Compose input/intent
+UI input/intent
+  → EditorTextController
   → command
   → capability/constraint/policy check
   → transaction
@@ -79,6 +81,7 @@ Platform source sets содержат только clipboard MIME, shortcuts, IM
 - `EditorSession`, immutable `EditorSnapshot`, commands, transactions и typed results;
 - selections/positions и `EditorChange.changedNodeIds`;
 - extension, format и collaboration contracts;
+- `EditorTextController`, `EditorTextRange`, `EditorTextHostState`;
 - `MethodeEditorState`, `rememberMethodeEditorState` и `MethodeEditor`;
 - `MethodeBasicTextField` / `MethodeBasicTextFieldState` для одного logical surface;
 - `MethodeTextField` / `MethodeTextFieldState` для heterogeneous documents;
@@ -95,7 +98,8 @@ Platform source sets содержат только clipboard MIME, shortcuts, IM
 
 ## 8. Compose optimization contract
 
-- `MethodeEditorState` имеет stable identity и подписывается на один `EditorSession`.
+- `EditorTextController` имеет одну подписку на `EditorSession`; UI подписывается на controller.
+- `MethodeEditorState` имеет stable identity и является Compose adapter над controller.
 - Block state holders keyed by `NodeId`; unchanged holders сохраняют identity.
 - Lazy items используют stable keys и content types.
 - TextField composition не сбрасывается новым snapshot во время активного IME.

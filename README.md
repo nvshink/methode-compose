@@ -11,6 +11,7 @@
 - [Целевая архитектура](docs/architecture.md)
 - [Модель документа и редактирования](docs/editor-model.md)
 - [Compose и платформы](docs/platforms.md)
+- [Собственный UI поверх controller](docs/custom-ui.md)
 - [Форматы и сохранность данных](docs/formats.md)
 - [Collaboration](docs/collaboration.md)
 - [План rewrite](docs/migration-plan.md)
@@ -21,3 +22,13 @@
 - [Legacy M0 baseline и freeze policy](docs/legacy-baseline.md)
 
 Нормативными являются документы из `docs/`; архитектурные решения фиксируют ADR. Действующее направление закреплено в [ADR-004](docs/adr/ADR-004-compose-multiplatform-reset.md).
+
+Готовая Compose-реализация:
+
+```kotlin
+val state = rememberMethodeTextFieldState(document)
+MethodeTextField(state)
+```
+
+Для собственного UI используйте `EditorTextController` из `methode-editor-core`;
+он не зависит от Compose и принимает text, selection и IME composition.

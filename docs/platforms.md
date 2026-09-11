@@ -6,9 +6,17 @@ Android, iOS, Desktop/JVM и Web/Wasm являются first-class targets. Docu
 
 ## 2. Common Compose surface
 
+`methode-editor-core` предоставляет UI-neutral text bridge:
+
+- `EditorTextController` над одним `EditorSession`;
+- text hosts в document order;
+- `EditorTextHostState` с text и локальным UTF-16 selection;
+- committed input, IME composition и selection reconciliation;
+- одинаковый API для Compose, native UI и другого host UI.
+
 `methode-editor-compose` предоставляет:
 
-- `@Stable MethodeEditorState` как adapter над pure `EditorSession`;
+- `@Stable MethodeEditorState` как Compose adapter над `EditorTextController`;
 - `rememberMethodeEditorState` и lifecycle cleanup;
 - block-based lazy viewport;
 - state-based text input для editable blocks;
@@ -29,7 +37,10 @@ Lazy viewport
 └── custom node                 → extension slot
 ```
 
-Canonical model — единственный persistent source of truth. `TextFieldState` хранит активный input/composition buffer. Reconciliation не заменяет buffer во время composition и применяет минимальную committed transaction.
+Canonical model — единственный persistent source of truth. Controller хранит
+нейтральный input/composition buffer, а `TextFieldState` является только его
+Compose projection. Reconciliation не заменяет buffer во время composition и
+применяет минимальную committed transaction.
 
 Cross-block selection принадлежит editor model, а не одному text field. Enter/Backspace, keyboard extension, focus transfer и lazy disposal обязаны сохранять selection anchors.
 
@@ -65,4 +76,8 @@ Drag/drop block behavior не входит в v0.1; platform hooks появля�
 
 ## 10. Адаптивность и host UI
 
-Библиотека не диктует toolbar/navigation layout. Host получает commands, capability state и slots и решает, использовать ли toolbar, bottom sheet, context menu или keyboard-only UI. Editor корректно работает при изменении constraints, orientation и window size без изменения document state.
+Библиотека не диктует toolbar/navigation layout. Host получает
+`EditorTextController`, commands, capability state и slots и решает, использовать
+ли toolbar, bottom sheet, context menu или keyboard-only UI. Editor корректно
+работает при изменении constraints, orientation и window size без изменения
+document state.

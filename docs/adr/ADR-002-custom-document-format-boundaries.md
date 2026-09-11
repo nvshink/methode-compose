@@ -12,7 +12,8 @@ That design could not support JSON, DTOs, databases, unknown node preservation, 
 
 ## Decision
 
-Use `EditorDocument` and `RichTextDocument` as the canonical model in `document-core`.
+Use `RichTextDocument` as the canonical model in `methode-editor-core`; text input
+state is exposed separately through `EditorTextController`.
 
 - External formats implement `DocumentFormatAdapter<Source>`.
 - Physical stores implement `DocumentStorageAdapter<Key, Stored>`.

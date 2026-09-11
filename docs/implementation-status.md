@@ -1,6 +1,6 @@
 # Текущий статус
 
-Дата Compose/KMP reset: 2026-09-10.
+Дата Compose/KMP reset: 2026-09-10; state bridge refactor: 2026-09-11.
 
 ## Принято
 
@@ -55,7 +55,19 @@ pure-Kotlin модулях, поскольку текущие Compose UI artifac
 
 ## Текущая фаза
 
-**Phase 1 / New KMP workspace: complete.**
+**Phase 4 / UI-neutral text bridge и default Compose surface: implemented.**
+
+`methode-editor-core` содержит `EditorTextController` и общий public text-host
+contract. `methode-editor-compose` содержит Compose adapter и Foundation-only
+default composables. Sample содержит только Material showcase и integration
+wiring.
+
+Автоматическая проверка текущего refactor: JVM core/Compose tests, Android/Desktop/
+Wasm/iOS Arm64 sample compilation и standalone published consumer smoke проходят.
+На Windows полный `methode-editor-compose:allTests` дополнительно упирается в
+настройку browser runner без обнаруженных Wasm-тестов, а core p95 benchmark
+пограничен под нагрузкой текущего Java runtime; это отдельные release-environment
+gates, не функциональные ошибки text bridge.
 
 Документационное направление обновлено; green legacy report, fixture manifest,
 production-data decision и tag `legacy-kmp-prototype-final` зафиксированы в

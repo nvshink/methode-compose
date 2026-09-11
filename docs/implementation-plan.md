@@ -74,6 +74,7 @@ Exit gate: every command работает headless; rejected operation не ме
 Работы:
 
 - `@Stable MethodeEditorState` и subscription lifecycle;
+- UI-neutral `EditorTextController` и public text-host state contract;
 - per-node observable holders keyed by `NodeId`;
 - Lazy viewport со stable keys/content types;
 - Foundation-only theme and renderer slots;
@@ -89,15 +90,17 @@ Exit gate: 10k-block fixture composes only viewport; unchanged visible blocks н
 
 Работы:
 
+- `MethodeEditorState` как тонкий adapter над `EditorTextController`;
 - state-based Compose text input per editable block;
-- committed text delta → minimal core transaction;
-- IME composition-safe reconciliation;
+- committed text delta → minimal core transaction через controller;
+- IME composition-safe reconciliation в core controller;
 - Enter/Backspace split/merge и focus handoff;
 - cross-block keyboard/touch selection and deletion;
 - bold/italic/inline-code/link commands;
 - list wrap/lift/continue behavior;
 - internal JSON fragment + plain-text clipboard;
 - state save/reset contract and Material sample UI;
+- custom UI integration without default renderer;
 - platform suites Android/iOS/Desktop/Web.
 
 Exit gate:

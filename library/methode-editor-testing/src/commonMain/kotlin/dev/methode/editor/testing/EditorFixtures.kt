@@ -1,11 +1,12 @@
 package dev.methode.editor.testing
 
 import dev.methode.editor.core.DocumentId
-import dev.methode.editor.core.EditorDocument
 import dev.methode.editor.core.NodeId
-import dev.methode.editor.core.ParagraphBlock
+import dev.methode.editor.core.ParagraphNode
+import dev.methode.editor.core.RichTextDocument
+import dev.methode.editor.core.TextNode
 
-public fun testDocument(text: String = "Hello, Methode"): EditorDocument = EditorDocument(
+public fun testDocument(text: String = "Hello, Methode"): RichTextDocument = RichTextDocument(
     id = DocumentId("test-document"),
-    blocks = listOf(ParagraphBlock(NodeId("test-block"), text)),
+    blocks = listOf(ParagraphNode(NodeId("test-block"), listOf(TextNode(text)))),
 )

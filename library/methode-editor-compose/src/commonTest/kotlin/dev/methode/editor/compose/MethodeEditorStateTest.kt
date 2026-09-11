@@ -228,7 +228,7 @@ class MethodeEditorStateTest {
         )
         val linkField = assertNotNull(linkState.textBlockState(linkId))
         linkField.textFieldState.edit { replace(0, 0, "[site](https://example.com)") }
-        linkState.onTextFieldChange(linkId, "[site](https://example.com)", TextRange(28), composing = false)
+        linkState.onTextFieldChange(linkId, "[site](https://example.com)", TextRange(27), composing = false)
         val linkContent = (linkState.document.blocks.single() as ParagraphNode).content.single() as TextNode
         assertEquals(listOf(Link("https://example.com")), linkContent.marks)
         linkState.dispose()
