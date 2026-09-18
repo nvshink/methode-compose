@@ -70,10 +70,14 @@ Legacy JSON текущего прототипа не читается public run
 - `format-text`: plain-text import/export и atomic fallback contract;
 - internal clipboard fragment использует versioned canonical subset.
 
-Plain-text projection v0.1 выполняется только явно: каждый block разделяется
+Plain-text projection выполняется только явно: каждый block разделяется
 одним `LF` без trailing newline; headings получают `#` по level; bullet lists —
 `- `, ordered lists — `${start}. `; вложенный content получает два пробела
-отступа, marks не сериализуются.
+отступа, marks не сериализуются. Quote использует `> ` для каждого блока,
+таблица — pipe-строки; символ `|` в содержимом ячейки экранируется как `\|`.
+
+Полный Markdown parser/exporter не входит в этот контракт. Старый JSON quote с
+полем `content` намеренно отклоняется; миграция для него не добавляется.
 
 ### v0.2
 

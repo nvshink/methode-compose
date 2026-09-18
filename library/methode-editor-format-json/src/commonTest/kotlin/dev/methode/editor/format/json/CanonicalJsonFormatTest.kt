@@ -14,6 +14,9 @@ import dev.methode.editor.core.ParagraphNode
 import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.TextNode
+import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableNode
+import dev.methode.editor.core.TableRow
 import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
@@ -35,7 +38,7 @@ class CanonicalJsonFormatTest {
         val result = CanonicalJsonFormat.decode(
             "{" +
                 "\"format\":\"methode-compose-editor\",\"formatVersion\":2," +
-                "\"schema\":\"methode:rich-text\",\"schemaVersion\":1,\"documentId\":\"doc\"," +
+                "\"schema\":\"methode:rich-text\",\"schemaVersion\":2,\"documentId\":\"doc\"," +
                 "\"root\":{\"type\":\"core:doc\",\"content\":[]}}",
         )
 
@@ -59,7 +62,7 @@ class CanonicalJsonFormatTest {
             "\"format\":\"methode-compose-editor\"," +
             "\"formatVersion\":1," +
             "\"schema\":\"methode:rich-text\"," +
-            "\"schemaVersion\":1," +
+            "\"schemaVersion\":2," +
             "\"documentId\":\"doc-1\"," +
             "\"root\":{" +
             "\"type\":\"core:doc\",\"content\":[" +
@@ -82,7 +85,7 @@ class CanonicalJsonFormatTest {
     fun preservesUnknownNodeEnvelope() {
         val source = "{" +
             "\"format\":\"methode-compose-editor\",\"formatVersion\":1," +
-            "\"schema\":\"methode:rich-text\",\"schemaVersion\":1,\"documentId\":\"doc\"," +
+            "\"schema\":\"methode:rich-text\",\"schemaVersion\":2,\"documentId\":\"doc\"," +
             "\"root\":{\"type\":\"core:doc\",\"content\":[" +
             "{\"type\":\"vendor:callout\",\"id\":\"callout-1\",\"payload\":{\"tone\":\"info\"}}]}}"
 
@@ -119,8 +122,11 @@ class CanonicalJsonFormatTest {
                 ToggleNode(
                     NodeId("toggle"),
                     listOf(TextNode("details")),
-                    children = listOf(QuoteNode(NodeId("quote"), listOf(TextNode("quoted")))),
                     expanded = false,
+                ),
+                QuoteNode(
+                    NodeId("quote"),
+                    listOf(ParagraphNode(NodeId("quoted"), listOf(TextNode("quoted")))),
                 ),
                 DividerNode(NodeId("divider")),
             ),
@@ -129,6 +135,56 @@ class CanonicalJsonFormatTest {
         val decoded = CanonicalJsonFormat.decode(encoded)
         assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
         assertEquals(document, decoded.getOrThrow())
+    }
+
+    @Test
+    fun roundTripsQuoteAndTableWrappers() {
+        val document = RichTextDocument(
+            DocumentId("wrappers"),
+            listOf(
+                QuoteNode(
+                    NodeId("quote"),
+                    listOf(
+                        ParagraphNode(NodeId("quote-p"), listOf(TextNode("quoted"))),
+                        HeadingNode(NodeId("quote-h"), 2, listOf(TextNode("heading"))),
+                    ),
+                ),
+                TableNode(
+                    NodeId("table"),
+                    listOf(
+                        TableRow(listOf(
+                            TableCell(listOf(ParagraphNode(NodeId("a"), listOf(TextNode("A"))))),
+                            TableCell(listOf(ParagraphNode(NodeId("b"), listOf(TextNode("B"))))),
+                        )),
+                        TableRow(listOf(
+                            TableCell(listOf(ParagraphNode(NodeId("c"), listOf(TextNode("C"))))),
+                            TableCell(listOf(ParagraphNode(NodeId("d"), listOf(TextNode("D"))))),
+                        )),
+                    ),
+                ),
+            ),
+        )
+
+        val encoded = CanonicalJsonFormat.encode(document)
+        assertTrue(encoded.contains("\"children\""))
+        assertTrue(encoded.contains("\"rows\""))
+        assertTrue(encoded.contains("\"blocks\""))
+        val decoded = CanonicalJsonFormat.decode(encoded)
+        assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
+        assertEquals(document, decoded.getOrThrow())
+    }
+
+    @Test
+    fun rejectsLegacyQuoteContentField() {
+        val source = "{" +
+            "\"format\":\"methode-compose-editor\",\"formatVersion\":1," +
+            "\"schema\":\"methode:rich-text\",\"schemaVersion\":2,\"documentId\":\"doc\"," +
+            "\"root\":{\"type\":\"core:doc\",\"content\":[" +
+            "{\"type\":\"core:quote\",\"id\":\"quote\",\"content\":[]}]}}"
+
+        val result = CanonicalJsonFormat.decode(source)
+        assertFalse(result.isSuccess)
+        assertEquals(DiagnosticCode.MISSING_FIELD, result.diagnostics.single().code)
     }
 
     @Test
@@ -149,7 +205,7 @@ class CanonicalJsonFormatTest {
         val tooDeep = CanonicalJsonFormat.decode(
             "{" +
                 "\"format\":\"methode-compose-editor\",\"formatVersion\":1," +
-                "\"schema\":\"methode:rich-text\",\"schemaVersion\":1,\"documentId\":\"doc\"," +
+                "\"schema\":\"methode:rich-text\",\"schemaVersion\":2,\"documentId\":\"doc\"," +
                 "\"root\":{\"type\":\"core:doc\",\"content\":[" +
                 "{\"type\":\"core:bullet-list\",\"id\":\"l1\",\"items\":[" +
                 "{\"type\":\"core:list-item\",\"id\":\"i1\",\"content\":[" +

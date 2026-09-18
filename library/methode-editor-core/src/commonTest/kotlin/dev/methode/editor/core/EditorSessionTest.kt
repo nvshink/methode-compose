@@ -464,6 +464,59 @@ class EditorSessionTest {
         assertFalse(text(session.snapshot.document).isEmpty())
     }
 
+    @Test
+    fun quoteSplitsMergesAndReusesDeletedLastBlockId() {
+        val quoteId = NodeId("quote")
+        val childId = NodeId("quote-child")
+        val quote = QuoteNode(quoteId, listOf(ParagraphNode(childId, listOf(TextNode("abc")))))
+        val session = EditorSession.create(
+            RichTextDocument(
+                DocumentId("quote-doc"),
+                listOf(quote),
+            ),
+            selection = EditorSelection.Text(TextPosition(childId, 1), TextPosition(childId, 1)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SplitBlock(childId, 1, NodeId("quote-split"))))
+        assertEquals(2, (session.snapshot.document.blocks.single() as QuoteNode).children.size)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MergeBlock(childId, NodeId("quote-split"))))
+        assertEquals(1, (session.snapshot.document.blocks.single() as QuoteNode).children.size)
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteBlock(childId)))
+        val replacement = (session.snapshot.document.blocks.single() as QuoteNode).children.single()
+        assertIs<ParagraphNode>(replacement)
+        assertEquals(childId, replacement.id)
+    }
+
+    @Test
+    fun tableCommandsKeepOneByOneMinimumAndRejectCrossCellSelection() {
+        val tableId = NodeId("table")
+        val firstId = NodeId("cell-0-0")
+        val initialTable = TableNode(tableId, listOf(TableRow(listOf(TableCell(listOf(ParagraphNode(firstId)))))))
+        val session = EditorSession.create(
+            RichTextDocument(
+                DocumentId("table-doc"),
+                listOf(initialTable),
+            ),
+            selection = EditorSelection.Text(TextPosition(firstId, 0), TextPosition(firstId, 0)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertTableRow(tableId, blockIds = listOf(NodeId("cell-1-0")))))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertTableColumn(tableId, blockIds = listOf(NodeId("cell-0-1"), NodeId("cell-1-1")))))
+        val updatedTable = session.snapshot.document.blocks.single() as TableNode
+        assertEquals(2, updatedTable.rows.size)
+        assertEquals(2, updatedTable.rows[0].cells.size)
+        assertIs<DispatchResult.Rejected>(session.dispatch(
+            EditorCommand.SetSelection(EditorSelection.Text(TextPosition(firstId, 0), TextPosition(NodeId("cell-1-0"), 0))),
+        ))
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteTableRow(tableId, 1)))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteTableColumn(tableId, 1)))
+        assertIs<DispatchResult.Rejected>(session.dispatch(EditorCommand.DeleteTableRow(tableId, 0)))
+        assertIs<DispatchResult.Rejected>(session.dispatch(EditorCommand.DeleteTableColumn(tableId, 0)))
+        assertEquals(1, (session.snapshot.document.blocks.single() as TableNode).rows.single().cells.size)
+    }
+
     private fun text(document: RichTextDocument): String = document.root.content.joinToString("") { nodeText(it) }
 
     private fun nodeText(node: RichTextNode): String = when (node) {

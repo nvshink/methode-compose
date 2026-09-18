@@ -43,7 +43,7 @@ public fun defaultEditorBlockInputRules(): List<EditorBlockInputRule> = listOf(
     markerRule("*") { blockId -> EditorCommand.WrapList(listOf(blockId), ordered = false) },
     markerRule("-") { blockId -> EditorCommand.WrapList(listOf(blockId), ordered = false) },
     markerRule("[]") { blockId -> EditorCommand.SetBlockType(blockId, BuiltInTypes.todo) },
-    markerRule(">") { blockId -> EditorCommand.SetBlockType(blockId, BuiltInTypes.toggle) },
+    markerRule(">") { blockId -> EditorCommand.SetBlockType(blockId, BuiltInTypes.quote) },
     markerRule("\"") { blockId -> EditorCommand.SetBlockType(blockId, BuiltInTypes.quote) },
     EditorBlockInputRule { text, blockId ->
         if (text == "---") EditorBlockInputMatch("---", EditorCommand.SetBlockType(blockId, BuiltInTypes.divider)) else null
@@ -223,7 +223,8 @@ public class EditorTextController(
 
     public fun dispatch(command: EditorCommand): DispatchResult {
         if (sequentialBlocksOnly && command is EditorCommand.SplitBlock &&
-            snapshot.document.blocks.none { it.id == command.blockId }
+            snapshot.document.blocks.none { it.id == command.blockId } &&
+            !isWrapperDescendant(snapshot.document.root, command.blockId)
         ) {
             return rejected(Diagnostic(
                 DiagnosticCode.POLICY_REJECTED,
@@ -368,13 +369,36 @@ public class EditorTextController(
     }
 }
 
+private fun isWrapperDescendant(node: RichTextNode, id: NodeId): Boolean = when (node) {
+    is QuoteNode -> node.children.any { it.id == id || containsIdentifiedNode(it, id) }
+    is TableNode -> node.rows.any { containsIdentifiedNode(it, id) }
+    is DocumentNode -> node.content.any { isWrapperDescendant(it, id) }
+    is BulletListNode -> node.items.any { isWrapperDescendant(it, id) }
+    is OrderedListNode -> node.items.any { isWrapperDescendant(it, id) }
+    is ListItemNode -> node.content.any { isWrapperDescendant(it, id) }
+    is ToggleNode -> node.children.any { isWrapperDescendant(it, id) }
+    else -> false
+}
+
+private fun containsIdentifiedNode(node: RichTextNode, id: NodeId): Boolean =
+    (node as? IdentifiedNode)?.id == id || when (node) {
+        is BulletListNode -> node.items.any { containsIdentifiedNode(it, id) }
+        is OrderedListNode -> node.items.any { containsIdentifiedNode(it, id) }
+        is ListItemNode -> node.content.any { containsIdentifiedNode(it, id) }
+        is ToggleNode -> node.children.any { containsIdentifiedNode(it, id) }
+        is QuoteNode -> node.children.any { containsIdentifiedNode(it, id) }
+        is TableNode -> node.rows.any { containsIdentifiedNode(it, id) }
+        is TableRow -> node.cells.any { containsIdentifiedNode(it, id) }
+        is TableCell -> node.blocks.any { containsIdentifiedNode(it, id) }
+        else -> false
+    }
+
 private fun inlineContentForInputRule(node: BlockNode): List<RichTextNode>? = when (node) {
     is ParagraphNode -> node.content
     is HeadingNode -> node.content
     is CodeBlockNode -> node.content
     is TodoNode -> node.content
     is ToggleNode -> node.content
-    is QuoteNode -> node.content
     else -> null
 }
 

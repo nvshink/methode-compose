@@ -3,13 +3,16 @@
 package dev.methode.editor.compose
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -88,6 +91,8 @@ import dev.methode.editor.core.RichTextNode
 import dev.methode.editor.core.ResolvedTextSelection
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
+import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableNode
 import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import kotlinx.coroutines.CoroutineScope
@@ -190,6 +195,7 @@ public class MethodeEditorRendererSlots(
     public val todo: MethodeEditorBlockRenderer? = null,
     public val toggle: MethodeEditorBlockRenderer? = null,
     public val quote: MethodeEditorBlockRenderer? = null,
+    public val table: MethodeEditorBlockRenderer? = null,
     public val divider: MethodeEditorBlockRenderer? = null,
 )
 
@@ -322,9 +328,16 @@ public class MethodeEditorState public constructor(
 
     public fun dispatch(command: EditorCommand): DispatchResult {
         val result = controller.dispatch(command)
-        if (command is EditorCommand.InsertBlock && result is DispatchResult.Applied) {
-            val caret = result.change.snapshot.selection as? EditorSelection.Text
-            caret?.head?.let { requestFocus(it.parentId, it.offset) }
+        if (command is EditorCommand.InsertBlock ||
+            command is EditorCommand.InsertTableRow ||
+            command is EditorCommand.InsertTableColumn ||
+            command is EditorCommand.DeleteTableRow ||
+            command is EditorCommand.DeleteTableColumn
+        ) {
+            if (result is DispatchResult.Applied) {
+                val caret = result.change.snapshot.selection as? EditorSelection.Text
+                caret?.head?.let { requestFocus(it.parentId, it.offset) }
+            }
         }
         return result
     }
@@ -355,6 +368,27 @@ public class MethodeEditorState public constructor(
     public fun outdentBlock(blockId: NodeId): DispatchResult = dispatch(EditorCommand.OutdentBlock(blockId))
 
     public fun deleteBlock(blockId: NodeId): DispatchResult = dispatch(EditorCommand.DeleteBlock(blockId))
+
+    public fun insertTableRow(tableId: NodeId, index: Int = Int.MAX_VALUE): DispatchResult {
+        val table = findNode(document.root, tableId) as? TableNode
+            ?: return dispatch(EditorCommand.InsertTableRow(tableId, index, emptyList()))
+        val width = table.rows.firstOrNull()?.cells?.size ?: 0
+        val ids = List(width) { column -> NodeId("${tableId.value}-row-${snapshot.revision + 1}-c$column") }
+        return dispatch(EditorCommand.InsertTableRow(tableId, index, ids))
+    }
+
+    public fun insertTableColumn(tableId: NodeId, index: Int = Int.MAX_VALUE): DispatchResult {
+        val table = findNode(document.root, tableId) as? TableNode
+            ?: return dispatch(EditorCommand.InsertTableColumn(tableId, index, emptyList()))
+        val ids = List(table.rows.size) { row -> NodeId("${tableId.value}-column-${snapshot.revision + 1}-r$row") }
+        return dispatch(EditorCommand.InsertTableColumn(tableId, index, ids))
+    }
+
+    public fun deleteTableRow(tableId: NodeId, index: Int): DispatchResult =
+        dispatch(EditorCommand.DeleteTableRow(tableId, index))
+
+    public fun deleteTableColumn(tableId: NodeId, index: Int): DispatchResult =
+        dispatch(EditorCommand.DeleteTableColumn(tableId, index))
 
     public fun deleteSelection(): DispatchResult = dispatch(EditorCommand.DeleteText())
 
@@ -556,6 +590,38 @@ public class MethodeEditorState public constructor(
             }
             return true
         }
+        if (event.key == Key.Tab && !controller.singleHost) {
+            tableCellForHost(document.root, id)?.let { current ->
+                val cells = tableCells(document.root, current.tableId)
+                val currentIndex = cells.indexOfFirst { it.row == current.row && it.column == current.column }
+                val destinationIndex = currentIndex + if (event.isShiftPressed) -1 else 1
+                val destination = cells.getOrNull(destinationIndex)
+                val destinationHost = destination?.hosts?.let { hosts ->
+                    if (event.isShiftPressed) hosts.lastOrNull() else hosts.firstOrNull()
+                }
+                if (destinationHost != null) {
+                    val position = TextPosition(destinationHost, if (event.isShiftPressed) {
+                        controller.host(destinationHost)?.text?.length ?: 0
+                    } else 0)
+                    setSelection(EditorSelection.Text(position, position))
+                    requestFocus(position.parentId, position.offset)
+                } else if (!event.isShiftPressed && currentIndex == cells.lastIndex) {
+                    val result = insertTableColumn(current.tableId)
+                    if (result is DispatchResult.Applied) {
+                        tableCells(document.root, current.tableId)
+                            .lastOrNull()
+                            ?.hosts
+                            ?.firstOrNull()
+                            ?.let { hostId ->
+                                val position = TextPosition(hostId, 0)
+                                setSelection(EditorSelection.Text(position, position))
+                                requestFocus(hostId, 0)
+                            }
+                    }
+                }
+                return true
+            }
+        }
         when (event.key) {
             Key.Enter -> return handleEnter(id)
             Key.Tab -> {
@@ -660,16 +726,6 @@ public class MethodeEditorState public constructor(
                     dev.methode.editor.core.BuiltInTypes.paragraph
                 } else {
                     dev.methode.editor.core.BuiltInTypes.todo
-                },
-            ))
-            node is QuoteNode -> dispatch(EditorCommand.SplitBlock(
-                blockId = id,
-                offset = start,
-                newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
-                newBlockType = if (text.isEmpty()) {
-                    dev.methode.editor.core.BuiltInTypes.paragraph
-                } else {
-                    dev.methode.editor.core.BuiltInTypes.quote
                 },
             ))
             node is ToggleNode -> dispatch(EditorCommand.SplitBlock(
@@ -960,6 +1016,7 @@ private fun RenderBlock(
         is TodoNode -> renderers.todo?.let { it(state); return }
         is ToggleNode -> renderers.toggle?.let { it(state); return }
         is QuoteNode -> renderers.quote?.let { it(state); return }
+        is TableNode -> renderers.table?.let { it(state); return }
         is DividerNode -> renderers.divider?.let { it(state); return }
         else -> Unit
     }
@@ -968,6 +1025,7 @@ private fun RenderBlock(
         is TodoNode -> RenderTodo(state, editor, editable)
         is ToggleNode -> RenderToggle(state, editor, editable)
         is QuoteNode -> RenderQuote(state, editor, editable)
+        is TableNode -> RenderTable(state, editor, editable)
         is DividerNode -> RenderDivider(state)
         is BulletListNode -> if (renderers.bulletList != null) renderers.bulletList.invoke(state) else RenderBulletList(state, editor, editable)
         is OrderedListNode -> if (renderers.orderedList != null) renderers.orderedList.invoke(state) else RenderOrderedList(state, editor, editable)
@@ -1041,9 +1099,85 @@ private fun RenderToggle(state: MethodeEditorBlockState, editor: MethodeEditorSt
 @Composable
 private fun RenderQuote(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
     val block = state.block as QuoteNode
-    Row(modifier = Modifier.fillMaxWidth().padding(start = 8.dp)) {
-        BasicText("│", modifier = Modifier.padding(end = 8.dp))
-        RenderInlineBlock(block, block.content, state, editor, editable, TextStyle(fontStyle = FontStyle.Italic), "Quote")
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(MethodeEditorDefaults.listMarkerColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            block.children.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(MethodeEditorDefaults.listMarkerColor),
+        )
+    }
+}
+
+@Composable
+private fun RenderTable(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    val block = state.block as TableNode
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                contentDescription = "Table"
+                selected = state.selection.isSelected
+            },
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            BasicText(
+                "+ row",
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .clickable(enabled = editable) { editor.insertTableRow(block.id) }
+                    .semantics { contentDescription = "Add table row" },
+            )
+            BasicText(
+                "+ column",
+                modifier = Modifier
+                    .clickable(enabled = editable) { editor.insertTableColumn(block.id) }
+                    .semantics { contentDescription = "Add table column" },
+            )
+            BasicText(
+                "- row",
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clickable(enabled = editable && block.rows.size > 1) {
+                        editor.deleteTableRow(block.id, block.rows.lastIndex)
+                    }
+                    .semantics { contentDescription = "Delete table row" },
+            )
+            BasicText(
+                "- column",
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clickable(enabled = editable && (block.rows.firstOrNull()?.cells?.size ?: 0) > 1) {
+                        editor.deleteTableColumn(block.id, block.rows.first().cells.lastIndex)
+                    }
+                    .semantics { contentDescription = "Delete table column" },
+            )
+        }
+        block.rows.forEachIndexed { rowIndex, row ->
+            Row(modifier = Modifier.fillMaxWidth()) {
+                row.cells.forEachIndexed { columnIndex, cell ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, MethodeEditorDefaults.listMarkerColor)
+                            .padding(6.dp),
+                    ) {
+                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1122,11 +1256,55 @@ private fun RenderNestedNode(node: RichTextNode, state: MethodeEditorBlockState,
         is CodeBlockNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle(fontFamily = FontFamily.Monospace), "List item code")
         is TodoNode -> RenderTodoNested(node, state, editor, editable)
         is ToggleNode -> RenderToggleNested(node, state, editor, editable)
-        is QuoteNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle(fontStyle = FontStyle.Italic), "List item quote")
+        is QuoteNode -> RenderQuoteNested(node, state, editor, editable)
+        is TableNode -> RenderTableNested(node, state, editor, editable)
         is DividerNode -> BasicText("────────", modifier = Modifier.fillMaxWidth())
         is BulletListNode -> RenderNestedList(node, state, editor, editable, ordered = false, start = 1)
         is OrderedListNode -> RenderNestedList(node, state, editor, editable, ordered = true, start = node.start)
         else -> Unit
+    }
+}
+
+@Composable
+private fun RenderQuoteNested(node: QuoteNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(MethodeEditorDefaults.listMarkerColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            node.children.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(MethodeEditorDefaults.listMarkerColor),
+        )
+    }
+}
+
+@Composable
+private fun RenderTableNested(node: TableNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp)) {
+        node.rows.forEach { row ->
+            Row(modifier = Modifier.fillMaxWidth()) {
+                row.cells.forEach { cell ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, MethodeEditorDefaults.listMarkerColor)
+                            .padding(4.dp),
+                    ) {
+                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1408,7 +1586,65 @@ private fun containsNode(node: RichTextNode, id: NodeId): Boolean = when (node) 
     is OrderedListNode -> node.items.any { containsNode(it, id) }
     is ListItemNode -> node.content.any { containsNode(it, id) }
     is ToggleNode -> node.children.any { containsNode(it, id) }
+    is QuoteNode -> node.children.any { containsNode(it, id) }
+    is TableNode -> node.rows.any { containsNode(it, id) }
+    is dev.methode.editor.core.TableRow -> node.cells.any { containsNode(it, id) }
+    is TableCell -> node.blocks.any { containsNode(it, id) }
     else -> false
+}
+
+private data class TableCellTarget(
+    val tableId: NodeId,
+    val row: Int,
+    val column: Int,
+)
+
+private data class TableCellHosts(
+    val row: Int,
+    val column: Int,
+    val hosts: List<NodeId>,
+)
+
+private fun tableCellForHost(node: RichTextNode, hostId: NodeId): TableCellTarget? = when (node) {
+    is DocumentNode -> node.content.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is TableNode -> node.rows.mapIndexedNotNull { rowIndex, row ->
+        row.cells.mapIndexedNotNull { columnIndex, cell ->
+            if (cell.blocks.any { containsNode(it, hostId) }) TableCellTarget(node.id, rowIndex, columnIndex) else null
+        }.firstOrNull()
+    }.firstOrNull() ?: node.rows.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is dev.methode.editor.core.TableRow -> node.cells.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is TableCell -> node.blocks.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is BulletListNode -> node.items.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is OrderedListNode -> node.items.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is ListItemNode -> node.content.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is ToggleNode -> node.children.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    is QuoteNode -> node.children.firstNotNullOfOrNull { tableCellForHost(it, hostId) }
+    else -> null
+}
+
+private fun tableCells(node: RichTextNode, tableId: NodeId): List<TableCellHosts> {
+    val table = findNode(node, tableId) as? TableNode ?: return emptyList()
+    return table.rows.flatMapIndexed { rowIndex, row ->
+        row.cells.mapIndexed { columnIndex, cell ->
+            TableCellHosts(rowIndex, columnIndex, cell.blocks.flatMap(::textHostIds))
+        }
+    }
+}
+
+private fun textHostIds(node: RichTextNode): List<NodeId> = when (node) {
+    is ParagraphNode -> listOf(node.id)
+    is HeadingNode -> listOf(node.id)
+    is CodeBlockNode -> listOf(node.id)
+    is TodoNode -> listOf(node.id)
+    is ToggleNode -> listOf(node.id) + node.children.flatMap(::textHostIds)
+    is BulletListNode -> node.items.flatMap(::textHostIds)
+    is OrderedListNode -> node.items.flatMap(::textHostIds)
+    is ListItemNode -> node.content.flatMap(::textHostIds)
+    is QuoteNode -> node.children.flatMap(::textHostIds)
+    is TableNode -> node.rows.flatMap(::textHostIds)
+    is dev.methode.editor.core.TableRow -> node.cells.flatMap(::textHostIds)
+    is TableCell -> node.blocks.flatMap(::textHostIds)
+    else -> emptyList()
 }
 
 private fun MethodeEditorState.selectedPlainText(range: ResolvedTextSelection): String {
@@ -1467,7 +1703,10 @@ private fun nodeText(node: RichTextNode): String = when (node) {
     is CodeBlockNode -> node.content.joinToString("") { nodeText(it) }
     is TodoNode -> node.content.joinToString("") { nodeText(it) }
     is ToggleNode -> node.content.joinToString("") { nodeText(it) }
-    is QuoteNode -> node.content.joinToString("") { nodeText(it) }
+    is QuoteNode -> node.children.joinToString("\n") { nodeText(it) }
+    is TableNode -> node.rows.joinToString("\n") { nodeText(it) }
+    is dev.methode.editor.core.TableRow -> node.cells.joinToString(" | ") { nodeText(it) }
+    is TableCell -> node.blocks.joinToString(" / ") { nodeText(it) }
     is DividerNode -> ""
     is ParagraphNode -> node.content.joinToString("") { nodeText(it) }
     is HeadingNode -> node.content.joinToString("") { nodeText(it) }
@@ -1484,7 +1723,6 @@ private fun RichTextNode.inlineContent(): List<RichTextNode>? = when (this) {
     is CodeBlockNode -> content
     is TodoNode -> content
     is ToggleNode -> content
-    is QuoteNode -> content
     else -> null
 }
 
@@ -1515,6 +1753,10 @@ private fun findNode(node: RichTextNode, id: NodeId): RichTextNode? {
         is OrderedListNode -> node.items.firstNotNullOfOrNull { findNode(it, id) }
         is ListItemNode -> node.content.firstNotNullOfOrNull { findNode(it, id) }
         is ToggleNode -> node.children.firstNotNullOfOrNull { findNode(it, id) }
+        is QuoteNode -> node.children.firstNotNullOfOrNull { findNode(it, id) }
+        is TableNode -> node.rows.firstNotNullOfOrNull { findNode(it, id) }
+        is dev.methode.editor.core.TableRow -> node.cells.firstNotNullOfOrNull { findNode(it, id) }
+        is TableCell -> node.blocks.firstNotNullOfOrNull { findNode(it, id) }
         is CodeBlockNode -> node.content.firstNotNullOfOrNull { findNode(it, id) }
         else -> null
     }
@@ -1572,8 +1814,25 @@ private fun StringBuilder.appendNodeJson(node: RichTextNode) {
         is QuoteNode -> {
             append("{\"type\":\"core:quote\",\"id\":")
             appendJsonString(node.id.value)
-            append(",\"content\":[")
-            node.content.forEachIndexed { index, child -> if (index > 0) append(','); appendNodeJson(child) }
+            append(",\"children\":[")
+            node.children.forEachIndexed { index, child -> if (index > 0) append(','); appendNodeJson(child) }
+            append("]}")
+        }
+        is TableNode -> {
+            append("{\"type\":\"core:table\",\"id\":")
+            appendJsonString(node.id.value)
+            append(",\"rows\":[")
+            node.rows.forEachIndexed { index, row -> if (index > 0) append(','); appendNodeJson(row) }
+            append("]}")
+        }
+        is dev.methode.editor.core.TableRow -> {
+            append("{\"type\":\"core:table-row\",\"cells\":[")
+            node.cells.forEachIndexed { index, cell -> if (index > 0) append(','); appendNodeJson(cell) }
+            append("]}")
+        }
+        is TableCell -> {
+            append("{\"type\":\"core:table-cell\",\"blocks\":[")
+            node.blocks.forEachIndexed { index, block -> if (index > 0) append(','); appendNodeJson(block) }
             append("]}")
         }
         is DividerNode -> {

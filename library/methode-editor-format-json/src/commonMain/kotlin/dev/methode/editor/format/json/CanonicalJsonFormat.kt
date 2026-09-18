@@ -31,6 +31,9 @@ import dev.methode.editor.core.RichTextNode
 import dev.methode.editor.core.RichTextSchemas
 import dev.methode.editor.core.SchemaRef
 import dev.methode.editor.core.TextNode
+import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableNode
+import dev.methode.editor.core.TableRow
 import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
@@ -194,7 +197,15 @@ public object CanonicalJsonFormat {
             )
             "core:quote" -> QuoteNode(
                 json.requiredNodeId(path),
-                decodeInlineContent(json.requiredArray("content", path), "$path.content"),
+                json.requiredArray("children", path).mapIndexed { index, child ->
+                    decodeBlock(child.asObject("$path.children[$index]"), "$path.children[$index]") as dev.methode.editor.core.BlockNode
+                },
+            )
+            "core:table" -> TableNode(
+                json.requiredNodeId(path),
+                json.requiredArray("rows", path).mapIndexed { index, row ->
+                    decodeTableRow(row.asObject("$path.rows[$index]"), "$path.rows[$index]")
+                },
             )
             "core:divider" -> DividerNode(json.requiredNodeId(path))
             "core:bullet-list" -> BulletListNode(
@@ -220,6 +231,22 @@ public object CanonicalJsonFormat {
             json.requiredNodeId(path),
             json.requiredArray("content", path).mapIndexed { index, element ->
                 decodeBlock(element.asObject("$path.content[$index]"), "$path.content[$index]")
+            },
+        )
+    }
+
+    private fun decodeTableRow(json: JsonObject, path: String): TableRow {
+        return TableRow(
+            json.requiredArray("cells", path).mapIndexed { index, cell ->
+                decodeTableCell(cell.asObject("$path.cells[$index]"), "$path.cells[$index]")
+            },
+        )
+    }
+
+    private fun decodeTableCell(json: JsonObject, path: String): TableCell {
+        return TableCell(
+            json.requiredArray("blocks", path).mapIndexed { index, block ->
+                decodeBlock(block.asObject("$path.blocks[$index]"), "$path.blocks[$index]") as dev.methode.editor.core.BlockNode
             },
         )
     }
@@ -304,7 +331,20 @@ public object CanonicalJsonFormat {
         is QuoteNode -> buildJsonObject {
             put("type", "core:quote")
             put("id", node.id.value)
-            putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
+            putJsonArray("children") { node.children.forEach { add(nodeElement(it)) } }
+        }
+        is TableNode -> buildJsonObject {
+            put("type", "core:table")
+            put("id", node.id.value)
+            putJsonArray("rows") { node.rows.forEach { add(nodeElement(it)) } }
+        }
+        is TableRow -> buildJsonObject {
+            put("type", "core:table-row")
+            putJsonArray("cells") { node.cells.forEach { add(nodeElement(it)) } }
+        }
+        is TableCell -> buildJsonObject {
+            put("type", "core:table-cell")
+            putJsonArray("blocks") { node.blocks.forEach { add(nodeElement(it)) } }
         }
         is DividerNode -> buildJsonObject {
             put("type", "core:divider")
@@ -378,7 +418,10 @@ public object CanonicalJsonFormat {
         is CodeBlockNode -> node.content.flatMap(::unknownRawDiagnostics)
         is TodoNode -> node.content.flatMap(::unknownRawDiagnostics)
         is ToggleNode -> node.content.flatMap(::unknownRawDiagnostics) + node.children.flatMap(::unknownRawDiagnostics)
-        is QuoteNode -> node.content.flatMap(::unknownRawDiagnostics)
+        is QuoteNode -> node.children.flatMap(::unknownRawDiagnostics)
+        is TableNode -> node.rows.flatMap(::unknownRawDiagnostics)
+        is TableRow -> node.cells.flatMap(::unknownRawDiagnostics)
+        is TableCell -> node.blocks.flatMap(::unknownRawDiagnostics)
         is BulletListNode -> node.items.flatMap(::unknownRawDiagnostics)
         is OrderedListNode -> node.items.flatMap(::unknownRawDiagnostics)
         is ListItemNode -> node.content.flatMap(::unknownRawDiagnostics)

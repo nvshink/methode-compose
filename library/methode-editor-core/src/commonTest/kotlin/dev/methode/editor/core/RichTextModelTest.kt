@@ -11,7 +11,7 @@ class RichTextModelTest {
         val result = SchemaCompiler.compile(RichTextSchemas.richText)
 
         assertTrue(result is SchemaCompilationResult.Success)
-        assertEquals(SchemaRef("methode:rich-text", 1), result.getOrThrow().ref)
+        assertEquals(SchemaRef("methode:rich-text", 2), result.getOrThrow().ref)
     }
 
     @Test
@@ -51,6 +51,47 @@ class RichTextModelTest {
         assertEquals(NodeId("heading-1"), (once.blocks.single() as HeadingNode).id)
         assertEquals(6, (once.blocks.single() as HeadingNode).level)
         assertEquals("ab", ((once.blocks.single() as HeadingNode).content.single() as TextNode).text)
+    }
+
+    @Test
+    fun wrappersNormalizeToNonEmptyBaseContent() {
+        val quoteId = NodeId("quote")
+        val tableId = NodeId("table")
+        val document = RichTextDocument(
+            DocumentId("wrappers"),
+            listOf(
+                QuoteNode(quoteId),
+                TableNode(tableId, listOf(TableRow(listOf(TableCell(), TableCell())))),
+            ),
+        )
+
+        val once = document.normalize().document
+        val twice = once.normalize().document
+
+        assertEquals(once, twice)
+        val quote = once.blocks[0] as QuoteNode
+        assertEquals(NodeId("quote-paragraph"), quote.children.single().id)
+        val table = once.blocks[1] as TableNode
+        assertEquals(1, table.rows.size)
+        assertEquals(2, table.rows.single().cells.size)
+        assertEquals(NodeId("table-r0-c0-paragraph"), table.rows.single().cells[0].blocks.single().id)
+        assertEquals(NodeId("table-r0-c1-paragraph"), table.rows.single().cells[1].blocks.single().id)
+    }
+
+    @Test
+    fun validatorRejectsEmptyAndNestedWrappers() {
+        val empty = RichTextDocument(DocumentId("empty"), listOf(QuoteNode(NodeId("quote"))))
+        assertFalse(empty.validate().isValid)
+
+        val nestedTable = TableNode(
+            NodeId("table"),
+            listOf(TableRow(listOf(TableCell(listOf(ParagraphNode(NodeId("p"))))))),
+        )
+        val nested = RichTextDocument(
+            DocumentId("nested"),
+            listOf(QuoteNode(NodeId("quote"), listOf(nestedTable))),
+        )
+        assertTrue(nested.validate().diagnostics.any { it.code == DiagnosticCode.INVALID_CHILD })
     }
 
     @Test

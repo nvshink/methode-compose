@@ -11,6 +11,8 @@ import dev.methode.editor.core.ParagraphNode
 import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.RichTextNode
+import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableNode
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
@@ -37,7 +39,10 @@ public object PlainTextFormat {
         is TodoNode -> listOf(indent + (if (node.checked) "[x] " else "[] ") + inlineText(node.content))
         is ToggleNode -> listOf(indent + "> " + inlineText(node.content)) +
             if (node.expanded) renderBlocks(node.children, indent + "  ") else emptyList()
-        is QuoteNode -> listOf(indent + "\" " + inlineText(node.content))
+        is QuoteNode -> renderBlocks(node.children, indent + "> ")
+        is TableNode -> node.rows.map { row ->
+            indent + "|" + row.cells.joinToString("|") { " ${escapeTableText(tableCellText(it))} " } + "|"
+        }
         is DividerNode -> listOf(indent + "---")
         is BulletListNode -> node.items.flatMap { renderListItem(it, indent, "- ") }
         is OrderedListNode -> node.items.flatMapIndexed { index, item ->
@@ -62,4 +67,25 @@ public object PlainTextFormat {
             else -> ""
         }
     }
+
+    private fun tableCellText(cell: TableCell): String = cell.blocks.joinToString(" / ", transform = ::blockText)
+
+    private fun blockText(node: RichTextNode): String = when (node) {
+        is ParagraphNode -> inlineText(node.content)
+        is HeadingNode -> inlineText(node.content)
+        is CodeBlockNode -> inlineText(node.content)
+        is TodoNode -> (if (node.checked) "[x] " else "[] ") + inlineText(node.content)
+        is ToggleNode -> inlineText(node.content)
+        is BulletListNode -> node.items.joinToString("; ") { blockText(it) }
+        is OrderedListNode -> node.items.joinToString("; ") { blockText(it) }
+        is ListItemNode -> node.content.joinToString(" / ", transform = ::blockText)
+        is QuoteNode -> node.children.joinToString(" / ", transform = ::blockText)
+        is TableNode -> node.rows.joinToString(" / ") { row -> row.cells.joinToString(", ") { tableCellText(it) } }
+        is DividerNode -> "---"
+        else -> ""
+    }
+
+    private fun escapeTableText(value: String): String = value
+        .replace("|", "\\|")
+        .replace("\n", " ")
 }

@@ -562,7 +562,6 @@ class MethodeEditorStateTest {
         )
         val cases = listOf(
             Case("todo", { id, content -> TodoNode(id, content) }, { assertIs<TodoNode>(it) }),
-            Case("quote", { id, content -> QuoteNode(id, content) }, { assertIs<QuoteNode>(it) }),
             Case("toggle", { id, content -> ToggleNode(id, content) }, { assertIs<ToggleNode>(it) }),
         )
 
@@ -599,6 +598,29 @@ class MethodeEditorStateTest {
             assertEquals(NodeId("${contentId.value}-split-1"), contentState.focusRequest?.id)
             contentState.dispose()
         }
+    }
+
+    @Test
+    fun enterCreatesSiblingInsideQuote() {
+        val quoteId = NodeId("enter-quote")
+        val childId = NodeId("enter-quote-child")
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(
+                    DocumentId("enter-quote-doc"),
+                    listOf(QuoteNode(quoteId, listOf(ParagraphNode(childId, listOf(TextNode("content")))))) ,
+                ),
+                selection = caret(childId, 7),
+            ),
+        )
+        state.textBlockState(childId)
+
+        assertTrue(state.handleEnter(childId))
+        val quote = assertIs<QuoteNode>(state.document.blocks.single())
+        assertEquals(2, quote.children.size)
+        assertIs<ParagraphNode>(quote.children[1])
+        assertEquals(NodeId("${childId.value}-split-1"), state.focusRequest?.id)
+        state.dispose()
     }
 
     @Test

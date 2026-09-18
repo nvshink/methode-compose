@@ -9,7 +9,7 @@
   "format": "methode-compose-editor",
   "formatVersion": 1,
   "schema": "methode:rich-text",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "documentId": "doc-1",
   "root": {
     "type": "core:doc",
@@ -33,23 +33,24 @@
 | Класс | Встроенные типы v0.1 | Поведение |
 |---|---|---|
 | root | `core:doc` | содержит blocks |
-| text block | paragraph, heading, code block, todo, toggle, quote, list item | редактируемый inline content; code block mark-free |
+| text block | paragraph, heading, code block, todo, toggle, list item | редактируемый inline content; code block mark-free |
+| wrappers | quote, table | quote содержит `children`; table — `rows[].cells[].blocks`; wrappers не вкладываются и не бывают пустыми |
 | divider | divider | non-text horizontal separator |
 | structural | bullet list, ordered list | задаёт вложенность |
 | text | `core:text` | текст + marks |
 | atomic inline | `core:chip` | один logical caret position, payload и plain-text fallback |
 | marks | bold, italic, inline code, link | оформление/семантика range |
 
-Chips входят в v0.2. Mentions/autocomplete, images, files, tables и сложные custom blocks добавляются позже через те же schema/transaction contracts.
+Chips и wrappers входят в v0.2. Images, files и сложные custom blocks добавляются позже через те же schema/transaction contracts.
 
 ## 3. Schema
 
 ```kotlin
 val schema = richTextSchema(
     id = SchemaId("methode:rich-text"),
-    version = 1,
+    version = 2,
 ) {
-    nodes(document, paragraph, heading, bulletList, orderedList, listItem, text)
+    nodes(document, paragraph, heading, bulletList, orderedList, listItem, quote, table, tableRow, tableCell, text)
     marks(bold, italic, inlineCode, link)
 }
 ```
@@ -220,7 +221,7 @@ MethodeTextField(state)
 При вводе в документ префикса `# `, `## ` или `### ` текущий текстовый блок
 автоматически становится заголовком h1…h3; префикс без пробела не распознаётся.
 Также поддерживаются `1. ` для numbered list и `* ` для bullet list.
-`- ` создаёт bullet list, `[] ` — unchecked todo, `> ` — toggle, `" ` — quote,
+`- ` создаёт bullet list, `[] ` — unchecked todo, `> ` — quote, `" ` — дополнительный alias quote,
 ````` — code block, а точный `---` — divider. Shortcut-заголовки ограничены
 H1–H3 по Notion-поведению; программные H4–H6 остаются доступными.
 
@@ -241,8 +242,10 @@ snapshot. Для IME committed одиночный `\n` обрабатывает�
 |---|---|
 | paragraph | следующий блок — paragraph |
 | heading h1–h6 | текущая часть сохраняет уровень; следующий блок — paragraph |
-| пустой todo/quote/toggle без детей | текущий блок сохраняется; следующий блок — paragraph |
-| непустой todo/quote | следующий блок того же типа |
+| пустой todo/toggle без детей | текущий блок сохраняется; следующий блок — paragraph |
+| блок внутри quote | следующий блок создаётся рядом внутри той же quote |
+| блок внутри table cell | следующий блок создаётся в той же ячейке |
+| непустой todo | следующий блок того же типа |
 | непустой toggle | следующий toggle того же типа; дочерние блоки остаются у текущего toggle |
 | toggle с пустым текстом и дочерними блоками | считается непустым и продолжает toggle-режим |
 | непустой ordered list item | следующий item того же списка |
@@ -254,9 +257,13 @@ snapshot. Для IME committed одиночный `\n` обрабатывает�
 Переходы между list item поддерживают только плоский item с одним paragraph;
 вложенные блоки и вложенные списки не являются частью этого контракта. Для
 `MethodeTextField` действует жёсткое правило последовательности: новый блок
-может появиться только соседним top-level блоком; попытка разделить вложенный
-блок отклоняется без изменения документа. Разделение list item создаёт только
+может появиться только соседним top-level блоком или внутри quote/table cell.
+Разделение list item создаёт только
 следующий соседний item того же списка.
+
+`Tab` и `Shift+Tab` перемещают caret между ячейками таблицы в row-major порядке;
+`Tab` после последней ячейки добавляет колонку. Выделение через границу ячеек
+отклоняется.
 
 `EditorTextController` — нейтральная прослойка для собственного UI:
 

@@ -123,7 +123,7 @@ class EditorTextControllerTest {
     fun notionBlockRulesConvertEveryTextHostType() {
         val cases = listOf(
             Triple("[] item", TodoNode::class, "item"),
-            Triple("> item", ToggleNode::class, "item"),
+            Triple("> item", QuoteNode::class, "item"),
             Triple("\" item", QuoteNode::class, "item"),
             Triple("```code", CodeBlockNode::class, "code"),
         )
@@ -132,7 +132,8 @@ class EditorTextControllerTest {
             val controller = controller(document(id, ""), id)
             controller.applyTextChange(id, input, EditorTextRange(input.length, input.length), composing = false)
             assertEquals(expected, controller.snapshot.document.blocks.single()::class)
-            assertEquals(expectedText, controller.host(id)?.text)
+            val hostId = if (expected == QuoteNode::class) NodeId("${id.value}-content") else id
+            assertEquals(expectedText, controller.host(hostId)?.text)
             controller.dispose()
         }
 

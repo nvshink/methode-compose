@@ -8,7 +8,11 @@ import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.OrderedListNode
 import dev.methode.editor.core.ParagraphNode
+import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
+import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableNode
+import dev.methode.editor.core.TableRow
 import dev.methode.editor.core.TextNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -47,5 +51,26 @@ class PlainTextFormatTest {
         )
 
         assertEquals("plain", PlainTextFormat.encode(document))
+    }
+
+    @Test
+    fun projectsQuoteAndEscapedTableCells() {
+        val document = RichTextDocument(
+            DocumentId("wrappers"),
+            listOf(
+                QuoteNode(NodeId("quote"), listOf(
+                    ParagraphNode(NodeId("quote-p"), listOf(TextNode("one"))),
+                    HeadingNode(NodeId("quote-h"), 2, listOf(TextNode("two"))),
+                )),
+                TableNode(NodeId("table"), listOf(
+                    TableRow(listOf(
+                        TableCell(listOf(ParagraphNode(NodeId("a"), listOf(TextNode("a|b"))))),
+                        TableCell(listOf(ParagraphNode(NodeId("c"), listOf(TextNode("c"))))),
+                    )),
+                )),
+            ),
+        )
+
+        assertEquals("> one\n> ## two\n| a\\|b | c |", PlainTextFormat.project(document))
     }
 }

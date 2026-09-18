@@ -20,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
+import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -83,8 +85,12 @@ import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.OrderedListNode
 import dev.methode.editor.core.ParagraphNode
+import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.RichTextNode
+import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableNode
+import dev.methode.editor.core.TableRow
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
 import dev.methode.editor.core.ToggleNode
@@ -215,6 +221,24 @@ fun App() {
         status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Block deleted" else "Could not delete this block"
     }
 
+    fun indentBlock() {
+        val id = (activeState.selection as? EditorSelection.Text)?.head?.parentId ?: return
+        status = if (activeState.indentBlock(id) is dev.methode.editor.core.DispatchResult.Applied) {
+            "Block indented"
+        } else {
+            "Block cannot be indented here"
+        }
+    }
+
+    fun outdentBlock() {
+        val id = (activeState.selection as? EditorSelection.Text)?.head?.parentId ?: return
+        status = if (activeState.outdentBlock(id) is dev.methode.editor.core.DispatchResult.Applied) {
+            "Block outdented"
+        } else {
+            "Block cannot be outdented here"
+        }
+    }
+
     MaterialTheme {
         Scaffold(
             topBar = {
@@ -245,6 +269,8 @@ fun App() {
                             onCreateList = ::toggleList,
                             onInsertBlock = ::insertBlock,
                             onDeleteBlock = ::deleteBlock,
+                            onIndentBlock = ::indentBlock,
+                            onOutdentBlock = ::outdentBlock,
                         )
                     }
                 }
@@ -291,6 +317,8 @@ private fun EditorToolbar(
     onCreateList: (Boolean) -> Unit,
     onInsertBlock: (NewBlockType) -> Unit,
     onDeleteBlock: () -> Unit,
+    onIndentBlock: () -> Unit,
+    onOutdentBlock: () -> Unit,
 ) {
     var blockMenuOpen by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
@@ -307,6 +335,10 @@ private fun EditorToolbar(
             ToolbarGap()
             ToolbarIconButton(Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list") { onCreateList(false) }
             ToolbarIconButton(Icons.Default.FormatListNumbered, "Numbered list") { onCreateList(true) }
+            if (documentSurface) {
+                ToolbarIconButton(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent block", onClick = onIndentBlock)
+                ToolbarIconButton(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent block", onClick = onOutdentBlock)
+            }
             if (documentSurface) BoxWithBlockMenu(onInsertBlock, blockMenuOpen) { blockMenuOpen = it }
             if (documentSurface) ToolbarIconButton(Icons.Default.Delete, "Delete block", onClick = onDeleteBlock)
             ToolbarGap()
@@ -425,6 +457,10 @@ private fun containsNode(node: RichTextNode, id: NodeId): Boolean {
         is OrderedListNode -> node.items.any { containsNode(it, id) }
         is ListItemNode -> node.content.any { containsNode(it, id) }
         is ToggleNode -> node.children.any { containsNode(it, id) }
+        is QuoteNode -> node.children.any { containsNode(it, id) }
+        is TableNode -> node.rows.any { containsNode(it, id) }
+        is TableRow -> node.cells.any { containsNode(it, id) }
+        is TableCell -> node.blocks.any { containsNode(it, id) }
         else -> false
     }
 }

@@ -27,6 +27,9 @@ public object BuiltInTypes {
     public val todo: TypeId = TypeId("core:todo")
     public val toggle: TypeId = TypeId("core:toggle")
     public val quote: TypeId = TypeId("core:quote")
+    public val table: TypeId = TypeId("core:table")
+    public val tableRow: TypeId = TypeId("core:table-row")
+    public val tableCell: TypeId = TypeId("core:table-cell")
     public val divider: TypeId = TypeId("core:divider")
     public val text: TypeId = TypeId("core:text")
     public val chip: TypeId = TypeId("core:chip")
@@ -48,6 +51,9 @@ public val codeBlock: TypeId get() = BuiltInTypes.codeBlock
 public val todo: TypeId get() = BuiltInTypes.todo
 public val toggle: TypeId get() = BuiltInTypes.toggle
 public val quote: TypeId get() = BuiltInTypes.quote
+public val table: TypeId get() = BuiltInTypes.table
+public val tableRow: TypeId get() = BuiltInTypes.tableRow
+public val tableCell: TypeId get() = BuiltInTypes.tableCell
 public val divider: TypeId get() = BuiltInTypes.divider
 public val text: TypeId get() = BuiltInTypes.text
 public val chip: TypeId get() = BuiltInTypes.chip
@@ -71,6 +77,9 @@ public interface IdentifiedNode : RichTextNode {
 }
 
 public interface BlockNode : IdentifiedNode
+
+/** A block whose visible content is made from other blocks. */
+public interface WrapperNode : BlockNode
 
 public interface InlineNode : RichTextNode
 
@@ -145,12 +154,34 @@ public data class ToggleNode(
     override val type: TypeId get() = BuiltInTypes.toggle
 }
 
-/** A quote block with editable inline content. */
+/** A quote wrapper containing one or more base blocks. */
 public data class QuoteNode(
     override val id: NodeId,
-    public val content: List<RichTextNode> = emptyList(),
-) : BlockNode {
+    public val children: List<BlockNode> = emptyList(),
+) : WrapperNode {
     override val type: TypeId get() = BuiltInTypes.quote
+}
+
+/** A row in a [TableNode]. Rows and cells are structural, not document blocks. */
+public data class TableRow(
+    public val cells: List<TableCell> = emptyList(),
+) : RichTextNode {
+    override val type: TypeId get() = BuiltInTypes.tableRow
+}
+
+/** A table cell containing one or more base blocks. */
+public data class TableCell(
+    public val blocks: List<BlockNode> = emptyList(),
+) : RichTextNode {
+    override val type: TypeId get() = BuiltInTypes.tableCell
+}
+
+/** A non-empty rectangular wrapper made from rows and cells. */
+public data class TableNode(
+    override val id: NodeId,
+    public val rows: List<TableRow> = emptyList(),
+) : WrapperNode {
+    override val type: TypeId get() = BuiltInTypes.table
 }
 
 /** A non-text horizontal divider block. */
@@ -246,12 +277,13 @@ public data class RichTextDocument(
 
 public object RichTextSchemas {
     public val richText: RichTextSchema = RichTextSchema(
-        ref = SchemaRef("methode:rich-text", 1),
+        ref = SchemaRef("methode:rich-text", 2),
         nodes = listOf(
             NodeDefinition(BuiltInTypes.document, NodeKind.DOCUMENT, setOf(
                 BuiltInTypes.paragraph, BuiltInTypes.heading,
                 BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
-                BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote, BuiltInTypes.divider,
+                BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote, BuiltInTypes.table,
+                BuiltInTypes.divider,
             )),
             NodeDefinition(BuiltInTypes.paragraph, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
             NodeDefinition(BuiltInTypes.heading, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
@@ -260,10 +292,13 @@ public object RichTextSchemas {
             NodeDefinition(BuiltInTypes.toggle, NodeKind.BLOCK, setOf(
                 BuiltInTypes.text, BuiltInTypes.chip,
                 BuiltInTypes.paragraph, BuiltInTypes.heading, BuiltInTypes.codeBlock,
-                BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote,
+                BuiltInTypes.todo, BuiltInTypes.toggle,
                 BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.divider,
             )),
-            NodeDefinition(BuiltInTypes.quote, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
+            NodeDefinition(BuiltInTypes.quote, NodeKind.BLOCK, baseBlockTypes),
+            NodeDefinition(BuiltInTypes.table, NodeKind.BLOCK, setOf(BuiltInTypes.tableRow)),
+            NodeDefinition(BuiltInTypes.tableRow, NodeKind.BLOCK, setOf(BuiltInTypes.tableCell)),
+            NodeDefinition(BuiltInTypes.tableCell, NodeKind.BLOCK, baseBlockTypes),
             NodeDefinition(BuiltInTypes.divider, NodeKind.BLOCK),
             NodeDefinition(BuiltInTypes.bulletList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
             NodeDefinition(BuiltInTypes.orderedList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
@@ -353,10 +388,13 @@ private fun builtInNodeDefinition(type: TypeId): NodeDefinition? = when (type) {
     BuiltInTypes.toggle -> NodeDefinition(type, NodeKind.BLOCK, setOf(
         BuiltInTypes.text, BuiltInTypes.chip,
         BuiltInTypes.paragraph, BuiltInTypes.heading, BuiltInTypes.codeBlock,
-        BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote,
+        BuiltInTypes.todo, BuiltInTypes.toggle,
         BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.divider,
     ))
-    BuiltInTypes.quote -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip))
+    BuiltInTypes.quote -> NodeDefinition(type, NodeKind.BLOCK, baseBlockTypes)
+    BuiltInTypes.table -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.tableRow))
+    BuiltInTypes.tableRow -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.tableCell))
+    BuiltInTypes.tableCell -> NodeDefinition(type, NodeKind.BLOCK, baseBlockTypes)
     BuiltInTypes.divider -> NodeDefinition(type, NodeKind.BLOCK)
     BuiltInTypes.bulletList, BuiltInTypes.orderedList -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.listItem))
     BuiltInTypes.listItem -> NodeDefinition(type, NodeKind.BLOCK, setOf(
@@ -368,6 +406,17 @@ private fun builtInNodeDefinition(type: TypeId): NodeDefinition? = when (type) {
     BuiltInTypes.chip -> NodeDefinition(type, NodeKind.INLINE)
     else -> null
 }
+
+private val baseBlockTypes: Set<TypeId> = setOf(
+    BuiltInTypes.paragraph,
+    BuiltInTypes.heading,
+    BuiltInTypes.codeBlock,
+    BuiltInTypes.todo,
+    BuiltInTypes.toggle,
+    BuiltInTypes.bulletList,
+    BuiltInTypes.orderedList,
+    BuiltInTypes.divider,
+)
 
 public enum class DiagnosticSeverity { INFO, WARNING, ERROR }
 
@@ -735,7 +784,63 @@ public object SchemaValidator {
                     validateNode(child, node.type, "$path.children[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
                 }
             }
-            is QuoteNode -> validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
+            is QuoteNode -> validateBlockChildren(
+                children = node.children,
+                ownerType = node.type,
+                path = path,
+                depth = depth,
+                schema = schema,
+                constraints = constraints,
+                policy = policy,
+                ids = ids,
+                diagnostics = diagnostics,
+            )
+            is TableNode -> {
+                if (node.rows.isEmpty()) diagnostics += Diagnostic(
+                    DiagnosticCode.INVALID_CHILD,
+                    "Tables must contain at least one row.",
+                    path,
+                    nodeId = node.id,
+                )
+                val width = node.rows.firstOrNull()?.cells?.size
+                node.rows.forEachIndexed { index, row ->
+                    if (width != null && row.cells.size != width) diagnostics += Diagnostic(
+                        DiagnosticCode.INVALID_CHILD,
+                        "All table rows must contain the same number of cells.",
+                        "$path.rows[$index].cells",
+                        nodeId = node.id,
+                    )
+                    validateNode(row, node.type, "$path.rows[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
+                }
+            }
+            is TableRow -> {
+                if (node.cells.isEmpty()) diagnostics += Diagnostic(
+                    DiagnosticCode.INVALID_CHILD,
+                    "Table rows must contain at least one cell.",
+                    path,
+                )
+                node.cells.forEachIndexed { index, cell ->
+                    validateNode(cell, node.type, "$path.cells[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
+                }
+            }
+            is TableCell -> {
+                if (node.blocks.isEmpty()) diagnostics += Diagnostic(
+                    DiagnosticCode.INVALID_CHILD,
+                    "Table cells must contain at least one block.",
+                    path,
+                )
+                validateBlockChildren(
+                    children = node.blocks,
+                    ownerType = node.type,
+                    path = path,
+                    depth = depth,
+                    schema = schema,
+                    constraints = constraints,
+                    policy = policy,
+                    ids = ids,
+                    diagnostics = diagnostics,
+                )
+            }
             is DividerNode -> Unit
             is BulletListNode -> node.items.forEachIndexed { index, item ->
                 validateNode(item, node.type, "$path.items[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
@@ -785,6 +890,28 @@ public object SchemaValidator {
                 nodeId = owner.id,
             )
             validateNode(child, owner.type, "$path.content[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
+        }
+    }
+
+    private fun validateBlockChildren(
+        children: List<BlockNode>,
+        ownerType: TypeId,
+        path: String,
+        depth: Int,
+        schema: CompiledSchema,
+        constraints: DocumentConstraints,
+        policy: DocumentPolicy,
+        ids: MutableSet<NodeId>,
+        diagnostics: MutableList<Diagnostic>,
+    ) {
+        if (children.isEmpty()) diagnostics += Diagnostic(
+            DiagnosticCode.INVALID_CHILD,
+            "Wrapper blocks must contain at least one block.",
+            path,
+            type = ownerType,
+        )
+        children.forEachIndexed { index, child ->
+            validateNode(child, ownerType, "$path.children[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
         }
     }
 
@@ -849,7 +976,10 @@ public object DocumentNormalizer {
             content = normalizeInlineContent(node.content),
             children = node.children.map(::normalizeNode),
         )
-        is QuoteNode -> node.copy(content = normalizeInlineContent(node.content))
+        is QuoteNode -> node.copy(children = normalizeBlockChildren(node.id, node.children))
+        is TableNode -> node.copy(rows = normalizeTableRows(node.id, node.rows))
+        is TableRow -> node.copy(cells = normalizeTableCells(node, node.cells))
+        is TableCell -> node.copy(blocks = normalizeBlockChildren(NodeId("table-cell"), node.blocks))
         is DividerNode -> node
         is BulletListNode -> node.copy(items = node.items.map { normalizeNode(it) as ListItemNode })
         is OrderedListNode -> node.copy(
@@ -876,6 +1006,30 @@ public object DocumentNormalizer {
         }
         return result.toList()
     }
+
+    private fun normalizeBlockChildren(ownerId: NodeId, children: List<BlockNode>): List<BlockNode> {
+        val normalized = children.map { normalizeNode(it) as BlockNode }
+        return normalized.ifEmpty { listOf(ParagraphNode(NodeId("${ownerId.value}-paragraph"))) }
+    }
+
+    private fun normalizeTableRows(tableId: NodeId, rows: List<TableRow>): List<TableRow> {
+        val width = rows.maxOfOrNull { it.cells.size }?.coerceAtLeast(1) ?: 1
+        val normalized = rows.mapIndexed { rowIndex, row ->
+            TableRow((row.cells + List((width - row.cells.size).coerceAtLeast(0)) { TableCell() })
+                .mapIndexed { columnIndex, cell ->
+                normalizeTableCell(tableId, rowIndex, columnIndex, cell)
+            })
+        }
+        return normalized.ifEmpty {
+            listOf(TableRow(listOf(TableCell(listOf(ParagraphNode(NodeId("${tableId.value}-r0-c0")))))))
+        }
+    }
+
+    private fun normalizeTableCells(row: TableRow, cells: List<TableCell>): List<TableCell> =
+        cells.ifEmpty { listOf(TableCell(listOf(ParagraphNode(NodeId("table-row-${row.hashCode()}-c0"))))) }
+
+    private fun normalizeTableCell(tableId: NodeId, rowIndex: Int, columnIndex: Int, cell: TableCell): TableCell =
+        cell.copy(blocks = normalizeBlockChildren(NodeId("${tableId.value}-r$rowIndex-c$columnIndex"), cell.blocks))
 
     private fun normalizeText(node: TextNode): TextNode {
         val marks = node.marks
@@ -911,7 +1065,10 @@ private fun textLength(node: RichTextNode): Int = when (node) {
     is CodeBlockNode -> node.content.sumOf(::textLength)
     is TodoNode -> node.content.sumOf(::textLength)
     is ToggleNode -> node.content.sumOf(::textLength) + node.children.sumOf(::textLength)
-    is QuoteNode -> node.content.sumOf(::textLength)
+    is QuoteNode -> node.children.sumOf(::textLength)
+    is TableNode -> node.rows.sumOf(::textLength)
+    is TableRow -> node.cells.sumOf(::textLength)
+    is TableCell -> node.blocks.sumOf(::textLength)
     is DividerNode -> 0
     is BulletListNode -> node.items.sumOf(::textLength)
     is OrderedListNode -> node.items.sumOf(::textLength)
