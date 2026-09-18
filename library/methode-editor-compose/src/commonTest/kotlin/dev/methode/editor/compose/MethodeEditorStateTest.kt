@@ -10,12 +10,17 @@ import dev.methode.editor.core.DispatchResult
 import dev.methode.editor.core.EditorSelection
 import dev.methode.editor.core.EditorSession
 import dev.methode.editor.core.BulletListNode
+import dev.methode.editor.core.BlockNode
 import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.OrderedListNode
 import dev.methode.editor.core.ParagraphNode
+import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
+import dev.methode.editor.core.RichTextNode
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
+import dev.methode.editor.core.TodoNode
+import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.HeadingNode
@@ -510,6 +515,118 @@ class MethodeEditorStateTest {
     }
 
     @Test
+    fun enterCreatesParagraphAfterEmptyParagraphAndHeading() {
+        fun assertCreatesParagraph(
+            documentId: String,
+            id: NodeId,
+            block: BlockNode,
+            assertCurrent: (BlockNode) -> Unit,
+        ) {
+            val state = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId(documentId), listOf(block)),
+                    selection = caret(id, 0),
+                ),
+            )
+            state.textBlockState(id)
+
+            assertTrue(state.handleEnter(id))
+            assertEquals(2, state.document.blocks.size)
+            assertCurrent(state.document.blocks[0])
+            assertIs<ParagraphNode>(state.document.blocks[1])
+            assertEquals(NodeId("${id.value}-split-1"), state.focusRequest?.id)
+            state.dispose()
+        }
+
+        val paragraphId = NodeId("enter-empty-paragraph")
+        assertCreatesParagraph(
+            "enter-empty-paragraph-doc",
+            paragraphId,
+            ParagraphNode(paragraphId),
+        ) { assertIs<ParagraphNode>(it) }
+
+        val headingId = NodeId("enter-empty-heading")
+        assertCreatesParagraph(
+            "enter-empty-heading-doc",
+            headingId,
+            HeadingNode(headingId, level = 3),
+        ) { assertIs<HeadingNode>(it) }
+    }
+
+    @Test
+    fun enterUsesParagraphForEmptyBlocksAndContinuesNonEmptySpecialBlocks() {
+        data class Case(
+            val name: String,
+            val make: (NodeId, List<RichTextNode>) -> BlockNode,
+            val assertType: (BlockNode) -> Unit,
+        )
+        val cases = listOf(
+            Case("todo", { id, content -> TodoNode(id, content) }, { assertIs<TodoNode>(it) }),
+            Case("quote", { id, content -> QuoteNode(id, content) }, { assertIs<QuoteNode>(it) }),
+            Case("toggle", { id, content -> ToggleNode(id, content) }, { assertIs<ToggleNode>(it) }),
+        )
+
+        cases.forEach { case ->
+            val emptyId = NodeId("enter-empty-${case.name}")
+            val emptyState = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("enter-empty-doc-${case.name}"), listOf(case.make(emptyId, emptyList()))),
+                    selection = caret(emptyId, 0),
+                ),
+            )
+            emptyState.textBlockState(emptyId)
+
+            assertTrue(emptyState.handleEnter(emptyId))
+            assertEquals(2, emptyState.document.blocks.size)
+            assertIs<ParagraphNode>(emptyState.document.blocks[1])
+            assertEquals(NodeId("${emptyId.value}-split-1"), emptyState.focusRequest?.id)
+            emptyState.dispose()
+
+            val contentId = NodeId("enter-content-${case.name}")
+            val contentState = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("enter-content-doc-${case.name}"), listOf(
+                        case.make(contentId, listOf(TextNode("content"))),
+                    )),
+                    selection = caret(contentId, 7),
+                ),
+            )
+            contentState.textBlockState(contentId)
+
+            assertTrue(contentState.handleEnter(contentId))
+            assertEquals(2, contentState.document.blocks.size)
+            case.assertType(contentState.document.blocks[1])
+            assertEquals(NodeId("${contentId.value}-split-1"), contentState.focusRequest?.id)
+            contentState.dispose()
+        }
+    }
+
+    @Test
+    fun emptyToggleWithChildrenContinuesToggleInsteadOfCreatingParagraph() {
+        val toggleId = NodeId("enter-toggle-with-children")
+        val childId = NodeId("enter-toggle-child")
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(DocumentId("enter-toggle-with-children-doc"), listOf(
+                    ToggleNode(
+                        toggleId,
+                        children = listOf(ParagraphNode(childId, listOf(TextNode("child")))),
+                    ),
+                )),
+                selection = caret(toggleId, 0),
+            ),
+        )
+        state.textBlockState(toggleId)
+
+        assertTrue(state.handleEnter(toggleId))
+        val next = assertIs<ToggleNode>(state.document.blocks[1])
+        assertIs<ParagraphNode>(assertIs<ToggleNode>(state.document.blocks[0]).children.single())
+        assertTrue(next.children.isEmpty())
+        assertEquals(NodeId("${toggleId.value}-split-1"), state.focusRequest?.id)
+        state.dispose()
+    }
+
+    @Test
     fun enterContinuesBothListKindsAndExitsEmptyItems() {
         listOf(true, false).forEach { ordered ->
             val listId = NodeId("enter-list-$ordered")
@@ -529,7 +646,7 @@ class MethodeEditorStateTest {
             val state = MethodeEditorState(
                 EditorSession.create(
                     RichTextDocument(DocumentId("enter-list-doc-$ordered"), listOf(list)),
-                    selection = caret(currentTextId, 3),
+                    selection = caret(currentTextId, 1),
                 ),
             )
             state.textBlockState(currentTextId)
@@ -541,7 +658,7 @@ class MethodeEditorStateTest {
                 is BulletListNode -> continued.items
                 else -> error("Expected a list")
             }
-            assertEquals(listOf("one", "two", "", "three"), continuedItems.map { item ->
+            assertEquals(listOf("one", "t", "wo", "three"), continuedItems.map { item ->
                 textOf(item.content.single())
             })
             assertEquals(NodeId("enter-current-text-$ordered-split-1"), state.focusRequest?.id)
@@ -571,6 +688,37 @@ class MethodeEditorStateTest {
             assertIs<ParagraphNode>(exitState.document.blocks[1])
             if (ordered) assertEquals(6, (exitState.document.blocks[2] as OrderedListNode).start)
             exitState.dispose()
+
+            val lastEmptyId = NodeId("enter-last-empty-text-$ordered")
+            val lastList: dev.methode.editor.core.BlockNode = if (ordered) {
+                OrderedListNode(NodeId("enter-last-list-$ordered"), listOf(
+                    ListItemNode(NodeId("enter-last-first-$ordered"), listOf(
+                        ParagraphNode(NodeId("enter-last-first-text-$ordered"), listOf(TextNode("one"))),
+                    )),
+                    ListItemNode(NodeId("enter-last-empty-item-$ordered"), listOf(ParagraphNode(lastEmptyId))),
+                ), start = 4)
+            } else {
+                BulletListNode(NodeId("enter-last-list-$ordered"), listOf(
+                    ListItemNode(NodeId("enter-last-first-$ordered"), listOf(
+                        ParagraphNode(NodeId("enter-last-first-text-$ordered"), listOf(TextNode("one"))),
+                    )),
+                    ListItemNode(NodeId("enter-last-empty-item-$ordered"), listOf(ParagraphNode(lastEmptyId))),
+                ))
+            }
+            val lastState = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("enter-last-doc-$ordered"), listOf(lastList)),
+                    selection = caret(lastEmptyId, 0),
+                ),
+            )
+            lastState.textBlockState(lastEmptyId)
+
+            assertTrue(lastState.handleEnter(lastEmptyId))
+            assertEquals(2, lastState.document.blocks.size)
+            assertIs<ParagraphNode>(lastState.document.blocks[1])
+            if (ordered) assertEquals(4, (lastState.document.blocks[0] as OrderedListNode).start)
+            assertEquals(lastEmptyId, lastState.focusRequest?.id)
+            lastState.dispose()
         }
     }
 

@@ -633,27 +633,35 @@ public class MethodeEditorState public constructor(
                 newBlockType = dev.methode.editor.core.BuiltInTypes.paragraph,
             ))
             node is ParagraphNode -> splitBlock(id, start)
-            node is TodoNode -> if (text.isEmpty()) {
-                dispatch(EditorCommand.SetBlockType(id, dev.methode.editor.core.BuiltInTypes.paragraph))
-            } else {
-                dispatch(EditorCommand.SplitBlock(
-                    blockId = id,
-                    offset = start,
-                    newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
-                    newBlockType = dev.methode.editor.core.BuiltInTypes.todo,
-                ))
-            }
+            node is TodoNode -> dispatch(EditorCommand.SplitBlock(
+                blockId = id,
+                offset = start,
+                newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
+                newBlockType = if (text.isEmpty()) {
+                    dev.methode.editor.core.BuiltInTypes.paragraph
+                } else {
+                    dev.methode.editor.core.BuiltInTypes.todo
+                },
+            ))
             node is QuoteNode -> dispatch(EditorCommand.SplitBlock(
                 blockId = id,
                 offset = start,
                 newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
-                newBlockType = dev.methode.editor.core.BuiltInTypes.paragraph,
+                newBlockType = if (text.isEmpty()) {
+                    dev.methode.editor.core.BuiltInTypes.paragraph
+                } else {
+                    dev.methode.editor.core.BuiltInTypes.quote
+                },
             ))
             node is ToggleNode -> dispatch(EditorCommand.SplitBlock(
                 blockId = id,
                 offset = start,
                 newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
-                newBlockType = dev.methode.editor.core.BuiltInTypes.paragraph,
+                newBlockType = if (text.isEmpty() && node.children.isEmpty()) {
+                    dev.methode.editor.core.BuiltInTypes.paragraph
+                } else {
+                    dev.methode.editor.core.BuiltInTypes.toggle
+                },
             ))
             else -> null
         }
