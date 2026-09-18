@@ -9,6 +9,9 @@ import dev.methode.editor.core.EditorCommand
 import dev.methode.editor.core.DispatchResult
 import dev.methode.editor.core.EditorSelection
 import dev.methode.editor.core.EditorSession
+import dev.methode.editor.core.BulletListNode
+import dev.methode.editor.core.ListItemNode
+import dev.methode.editor.core.OrderedListNode
 import dev.methode.editor.core.ParagraphNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.TextNode
@@ -18,8 +21,13 @@ import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.Link
 import androidx.compose.ui.text.TextRange
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -204,21 +212,118 @@ class MethodeEditorStateTest {
     }
 
     @Test
-    fun realtimeHeadingAndLinkRulesKeepTheCommittedCaret() {
+    fun sequentialSurfaceRejectsCreatingANestedBlock() {
+        val nestedId = NodeId("nested-text")
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(
+                    DocumentId("sequential-doc"),
+                    listOf(BulletListNode(
+                        NodeId("list"),
+                        listOf(ListItemNode(NodeId("item"), listOf(
+                            ParagraphNode(nestedId, listOf(TextNode("one"))),
+                        ))),
+                    )),
+                ),
+                selection = caret(nestedId, 1),
+            ),
+            singleHost = false,
+            sequentialBlocksOnly = true,
+        )
+        val before = state.snapshot
+
+        val result = state.dispatch(EditorCommand.SplitBlock(nestedId, 1, NodeId("nested-split")))
+
+        assertIs<DispatchResult.Rejected>(result)
+        assertEquals(before, state.snapshot)
+        state.dispose()
+    }
+
+    @Test
+    fun realtimeHeadingRulesSupportNotionLevelsAndKeepTheCommittedCaret() {
+        (1..3).forEach { level ->
+            val headingId = NodeId("heading-$level")
+            val headingState = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("heading-doc-$level"), listOf(ParagraphNode(headingId))),
+                    selection = caret(headingId, 0),
+                ),
+            )
+            val markdown = "#".repeat(level) + " Title"
+            val headingField = assertNotNull(headingState.textBlockState(headingId))
+            headingField.textFieldState.edit { replace(0, 0, markdown) }
+            headingState.onTextFieldChange(headingId, markdown, TextRange(markdown.length), composing = false)
+            val heading = assertNotNull(headingState.document.blocks.single() as? HeadingNode)
+            assertEquals(level, heading.level)
+            assertEquals(listOf(TextNode("Title")), heading.content)
+            assertEquals(caret(headingId, 5), headingState.selection)
+            headingState.dispose()
+        }
+    }
+
+    @Test
+    fun markdownPrefixCanChangeAnExistingHeadingLevel() {
         val headingId = NodeId("heading")
         val headingState = MethodeEditorState(
             EditorSession.create(
-                RichTextDocument(DocumentId("heading-doc"), listOf(ParagraphNode(headingId))),
+                RichTextDocument(DocumentId("heading-doc"), listOf(HeadingNode(headingId, 2))),
                 selection = caret(headingId, 0),
             ),
         )
+        val markdown = "### Title"
         val headingField = assertNotNull(headingState.textBlockState(headingId))
-        headingField.textFieldState.edit { replace(0, 0, "# Title") }
-        headingState.onTextFieldChange(headingId, "# Title", TextRange(7), composing = false)
-        assertTrue(headingState.document.blocks.single() is HeadingNode)
+        headingField.textFieldState.edit { replace(0, 0, markdown) }
+        headingState.onTextFieldChange(headingId, markdown, TextRange(markdown.length), composing = false)
+
+        val heading = assertNotNull(headingState.document.blocks.single() as? HeadingNode)
+        assertEquals(3, heading.level)
+        assertEquals(listOf(TextNode("Title")), heading.content)
         assertEquals(caret(headingId, 5), headingState.selection)
         headingState.dispose()
+    }
 
+    @Test
+    fun invalidMarkdownHeadingPrefixesRemainParagraphText() {
+        listOf("#Title", "#### Title", "####### Title").forEachIndexed { index, text ->
+            val paragraphId = NodeId("paragraph-$index")
+            val state = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("paragraph-doc-$index"), listOf(ParagraphNode(paragraphId))),
+                    selection = caret(paragraphId, 0),
+                ),
+            )
+            val field = assertNotNull(state.textBlockState(paragraphId))
+            field.textFieldState.edit { replace(0, 0, text) }
+            state.onTextFieldChange(paragraphId, text, TextRange(text.length), composing = false)
+
+            val paragraph = assertNotNull(state.document.blocks.single() as? ParagraphNode)
+            assertEquals(listOf(TextNode(text)), paragraph.content)
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun textFieldStateExposesCanonicalContent() {
+        val blockId = NodeId("content-block")
+        val document = RichTextDocument(DocumentId("content-doc"), listOf(ParagraphNode(blockId, listOf(TextNode("one")))))
+        val editor = MethodeEditorState(EditorSession.create(document, selection = caret(blockId, 3)))
+        val state = MethodeTextFieldState(editor)
+
+        assertEquals(document, state.content)
+        val field = assertNotNull(editor.textBlockState(blockId))
+        field.textFieldState.edit {
+            replace(0, length, "one!")
+            selection = TextRange(4)
+        }
+        editor.onTextFieldChange(blockId, "one!", TextRange(4), composing = false)
+
+        assertEquals(editor.document, state.content)
+        assertEquals("one!", (state.content.blocks.single() as ParagraphNode).content.single().let { (it as TextNode).text })
+        editor.dispose()
+    }
+
+    @Test
+    fun realtimeLinkRuleKeepsTheCommittedCaret() {
         val linkId = NodeId("link")
         val linkState = MethodeEditorState(
             EditorSession.create(
@@ -234,6 +339,309 @@ class MethodeEditorStateTest {
         linkState.dispose()
     }
 
+    @Test
+    fun enterCreatesParagraphAfterEveryHeadingLevel() {
+        (1..6).forEach { level ->
+            val headingId = NodeId("enter-heading-$level")
+            val state = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("enter-heading-doc-$level"), listOf(
+                        HeadingNode(headingId, level, listOf(TextNode("title"))),
+                    )),
+                    selection = caret(headingId, 5),
+                ),
+            )
+            state.textBlockState(headingId)
+
+            assertTrue(state.handleEnter(headingId))
+            assertEquals(level, (state.document.blocks[0] as HeadingNode).level)
+            assertIs<ParagraphNode>(state.document.blocks[1])
+            assertEquals(NodeId("enter-heading-$level-split-1"), state.focusRequest?.id)
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun headingLevelDoesNotDependOnThePreviousHeadingLevel() {
+        val firstId = NodeId("first-heading")
+        val secondId = NodeId("second-heading")
+        val thirdId = NodeId("third-heading")
+        val document = RichTextDocument(DocumentId("heading-order"), listOf(
+            HeadingNode(firstId, 1, listOf(TextNode("one"))),
+            HeadingNode(secondId, 6, listOf(TextNode("six"))),
+            ParagraphNode(thirdId),
+        ))
+        val state = MethodeEditorState(EditorSession.create(document, selection = caret(thirdId, 0)))
+
+        state.onTextFieldChange(thirdId, "### three", TextRange(9), composing = false)
+
+        assertEquals(1, (state.document.blocks[0] as HeadingNode).level)
+        assertEquals(6, (state.document.blocks[1] as HeadingNode).level)
+        assertEquals(3, (state.document.blocks[2] as HeadingNode).level)
+        state.dispose()
+    }
+
+    @Test
+    fun blockInputRestoresFocusAfterRendererChanges() {
+        listOf("# Title", "* item", "1. item").forEachIndexed { index, input ->
+            val id = NodeId("focus-marker-$index")
+            val initialText = if (input.startsWith("#")) "Title" else "item"
+            val markerLength = input.indexOf(' ') + 1
+            val state = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("focus-marker-doc-$index"), listOf(ParagraphNode(id, listOf(TextNode(initialText))))),
+                    selection = caret(id, 0),
+                ),
+            )
+            val field = assertNotNull(state.textBlockState(id))
+            state.onFocusChanged(id, focused = true)
+            field.textFieldState.edit {
+                replace(0, 0, input.substring(0, markerLength))
+                selection = TextRange(markerLength)
+            }
+
+            state.onTextFieldChange(id, input, TextRange(markerLength), composing = false)
+
+            assertEquals(id, state.focusRequest?.id)
+            assertEquals(0, state.focusRequest?.offset)
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun deferredBlockInputCommitsMarkerBeforeApplyingConversion() = runTest {
+        listOf("### Title" to "Title", "* item" to "item", "1. item" to "item").forEachIndexed { index, (input, expectedText) ->
+            val id = NodeId("deferred-marker-$index")
+            val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+            val state = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("deferred-marker-doc-$index"), listOf(ParagraphNode(id))),
+                    selection = caret(id, 0),
+                ),
+            )
+            state.attachRecognitionScope(scope)
+
+            assertTrue(state.onTextFieldChange(id, input, TextRange(input.length), composing = false))
+
+            assertIs<ParagraphNode>(state.document.blocks.single())
+            assertEquals("", textOf(state.document.blocks.single()))
+
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(expectedText, state.textBlockState(id)?.text)
+            assertEquals(expectedText, textOf(state.document.blocks.single()))
+            state.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun repeatedAsyncListMarkerCallbackDoesNotReplayConversion() = runTest {
+        val id = NodeId("repeated-list-marker")
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(DocumentId("repeated-list-marker-doc"), listOf(ParagraphNode(id))),
+                selection = caret(id, 0),
+            ),
+        )
+        state.textBlockState(id)
+        state.attachRecognitionScope(scope)
+
+        assertTrue(state.onTextFieldChange(id, "* ", TextRange(2), composing = false))
+        testScheduler.advanceUntilIdle()
+        assertIs<BulletListNode>(state.document.blocks.single())
+
+        // Compose may deliver the pre-conversion value again after the list renderer is mounted.
+        assertTrue(state.onTextFieldChange(id, "* ", TextRange(2), composing = false))
+        testScheduler.advanceUntilIdle()
+
+        val list = assertIs<BulletListNode>(state.document.blocks.single())
+        assertEquals(1, list.items.size)
+        assertEquals("", textOf(list.items.single().content.single()))
+        state.dispose()
+        scope.cancel()
+    }
+
+    @Test
+    fun consecutiveHeadingMarkersCanSkipLevelsAfterEnter() {
+        val firstId = NodeId("sequence-first")
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(DocumentId("heading-sequence"), listOf(ParagraphNode(firstId))),
+                selection = caret(firstId, 0),
+            ),
+        )
+        state.textBlockState(firstId)
+
+        state.onTextFieldChange(firstId, "# one", TextRange(5), composing = false)
+        assertEquals(1, (state.document.blocks[0] as HeadingNode).level)
+        assertTrue(state.handleEnter(firstId))
+        val secondId = state.focusRequest!!.id
+        state.textBlockState(secondId)
+
+        state.onTextFieldChange(secondId, "## six", TextRange(6), composing = false)
+        assertEquals(2, (state.document.blocks[1] as HeadingNode).level)
+        assertTrue(state.handleEnter(secondId))
+        val thirdId = state.focusRequest!!.id
+
+        state.onTextFieldChange(thirdId, "### three", TextRange(9), composing = false)
+        assertEquals(3, (state.document.blocks[2] as HeadingNode).level)
+        state.dispose()
+    }
+
+    @Test
+    fun enterSplitsParagraphAndReplacesSelectionBeforeSplitting() {
+        val id = NodeId("enter-paragraph")
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(DocumentId("enter-paragraph-doc"), listOf(ParagraphNode(id, listOf(TextNode("abcd"))))),
+                selection = caret(id, 0),
+            ),
+        )
+        state.textBlockState(id)
+        state.setSelection(EditorSelection.Text(TextPosition(id, 1), TextPosition(id, 3)))
+
+        assertTrue(state.handleEnter(id))
+        assertEquals("a", textOf(state.document.blocks[0]))
+        assertEquals("d", textOf(state.document.blocks[1]))
+        assertEquals(0, state.focusRequest?.offset)
+        state.dispose()
+    }
+
+    @Test
+    fun enterContinuesBothListKindsAndExitsEmptyItems() {
+        listOf(true, false).forEach { ordered ->
+            val listId = NodeId("enter-list-$ordered")
+            val firstTextId = NodeId("enter-first-text-$ordered")
+            val currentTextId = NodeId("enter-current-text-$ordered")
+            val thirdTextId = NodeId("enter-third-text-$ordered")
+            val items = listOf(
+                ListItemNode(NodeId("enter-first-item-$ordered"), listOf(ParagraphNode(firstTextId, listOf(TextNode("one"))))),
+                ListItemNode(NodeId("enter-current-item-$ordered"), listOf(ParagraphNode(currentTextId, listOf(TextNode("two"))))),
+                ListItemNode(NodeId("enter-third-item-$ordered"), listOf(ParagraphNode(thirdTextId, listOf(TextNode("three"))))),
+            )
+            val list: dev.methode.editor.core.BlockNode = if (ordered) {
+                OrderedListNode(listId, items, start = 4)
+            } else {
+                BulletListNode(listId, items)
+            }
+            val state = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("enter-list-doc-$ordered"), listOf(list)),
+                    selection = caret(currentTextId, 3),
+                ),
+            )
+            state.textBlockState(currentTextId)
+
+            assertTrue(state.handleEnter(currentTextId))
+            val continued = state.document.blocks.single()
+            val continuedItems = when (continued) {
+                is OrderedListNode -> continued.items
+                is BulletListNode -> continued.items
+                else -> error("Expected a list")
+            }
+            assertEquals(listOf("one", "two", "", "three"), continuedItems.map { item ->
+                textOf(item.content.single())
+            })
+            assertEquals(NodeId("enter-current-text-$ordered-split-1"), state.focusRequest?.id)
+            state.dispose()
+
+            val emptyTextId = NodeId("enter-empty-text-$ordered")
+            val exitItems = listOf(
+                ListItemNode(NodeId("enter-exit-first-$ordered"), listOf(ParagraphNode(NodeId("enter-exit-first-text-$ordered"), listOf(TextNode("one"))))),
+                ListItemNode(NodeId("enter-exit-empty-$ordered"), listOf(ParagraphNode(emptyTextId))),
+                ListItemNode(NodeId("enter-exit-third-$ordered"), listOf(ParagraphNode(NodeId("enter-exit-third-text-$ordered"), listOf(TextNode("three"))))),
+            )
+            val exitList: dev.methode.editor.core.BlockNode = if (ordered) {
+                OrderedListNode(NodeId("enter-exit-list-$ordered"), exitItems, start = 4)
+            } else {
+                BulletListNode(NodeId("enter-exit-list-$ordered"), exitItems)
+            }
+            val exitState = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("enter-exit-doc-$ordered"), listOf(exitList)),
+                    selection = caret(emptyTextId, 0),
+                ),
+            )
+            exitState.textBlockState(emptyTextId)
+
+            assertTrue(exitState.handleEnter(emptyTextId))
+            assertEquals(3, exitState.document.blocks.size)
+            assertIs<ParagraphNode>(exitState.document.blocks[1])
+            if (ordered) assertEquals(6, (exitState.document.blocks[2] as OrderedListNode).start)
+            exitState.dispose()
+        }
+    }
+
+    @Test
+    fun enterKeepsCodeBlockAndAddsNewlineAtEveryPosition() {
+        listOf(0, 1, 3).forEach { offset ->
+            val id = NodeId("enter-code-$offset")
+            val state = MethodeEditorState(
+                EditorSession.create(
+                    RichTextDocument(DocumentId("enter-code-doc-$offset"), listOf(CodeBlockNode(id, listOf(TextNode("abc"))))),
+                    selection = caret(id, offset),
+                ),
+            )
+            state.textBlockState(id)
+
+            assertTrue(state.handleEnter(id))
+            assertEquals(if (offset == 0) "\nabc" else if (offset == 1) "a\nbc" else "abc\n", state.textBlockState(id)?.text)
+            assertEquals(id, state.focusRequest?.id)
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun committedImeNewlineUsesTheSameTransitionRulesAsPhysicalEnter() {
+        val paragraphId = NodeId("ime-paragraph")
+        val paragraphState = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(DocumentId("ime-paragraph-doc"), listOf(ParagraphNode(paragraphId, listOf(TextNode("abcd"))))),
+                selection = caret(paragraphId, 2),
+            ),
+        )
+        paragraphState.textBlockState(paragraphId)
+
+        assertTrue(paragraphState.onTextFieldChange(paragraphId, "ab\ncd", TextRange(3), composing = false))
+        assertEquals(listOf("ab", "cd"), paragraphState.document.blocks.map(::textOf))
+        assertEquals(NodeId("ime-paragraph-split-1"), paragraphState.focusRequest?.id)
+        paragraphState.dispose()
+
+        val listId = NodeId("ime-list")
+        val listTextId = NodeId("ime-list-text")
+        val listState = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(DocumentId("ime-list-doc"), listOf(
+                    OrderedListNode(listId, listOf(
+                        ListItemNode(NodeId("ime-list-item"), listOf(ParagraphNode(listTextId, listOf(TextNode("item"))))),
+                    )),
+                )),
+                selection = caret(listTextId, 4),
+            ),
+        )
+        listState.textBlockState(listTextId)
+
+        assertTrue(listState.onTextFieldChange(listTextId, "item\n", TextRange(5), composing = false))
+        assertEquals(2, (listState.document.blocks.single() as OrderedListNode).items.size)
+        listState.dispose()
+
+        val codeId = NodeId("ime-code")
+        val codeState = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(DocumentId("ime-code-doc"), listOf(CodeBlockNode(codeId, listOf(TextNode("ab"))))),
+                selection = caret(codeId, 1),
+            ),
+        )
+        codeState.textBlockState(codeId)
+
+        assertTrue(codeState.onTextFieldChange(codeId, "a\nb", TextRange(2), composing = false))
+        assertEquals("a\nb", codeState.textBlockState(codeId)?.text)
+        assertEquals(1, codeState.document.blocks.size)
+        codeState.dispose()
+    }
+
     private fun document(vararg ids: NodeId): RichTextDocument = RichTextDocument(
         DocumentId("doc"),
         ids.map { ParagraphNode(it, listOf(TextNode(if (it.value == "p1") "one" else "two"))) },
@@ -244,5 +652,16 @@ class MethodeEditorStateTest {
 
     private fun text(document: RichTextDocument): String = document.blocks.joinToString("") { block ->
         (block as ParagraphNode).content.filterIsInstance<TextNode>().joinToString("") { it.text }
+    }
+
+    private fun textOf(node: dev.methode.editor.core.RichTextNode): String = when (node) {
+        is TextNode -> node.text
+        is ParagraphNode -> node.content.joinToString("") { textOf(it) }
+        is HeadingNode -> node.content.joinToString("") { textOf(it) }
+        is CodeBlockNode -> node.content.joinToString("") { textOf(it) }
+        is BulletListNode -> node.items.joinToString("") { textOf(it) }
+        is OrderedListNode -> node.items.joinToString("") { textOf(it) }
+        is ListItemNode -> node.content.joinToString("") { textOf(it) }
+        else -> ""
     }
 }

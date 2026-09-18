@@ -173,6 +173,113 @@ class EditorSessionTest {
     }
 
     @Test
+    fun splitCanCreateAParagraphAfterAHeading() {
+        val headingId = NodeId("heading")
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("doc"), listOf(HeadingNode(headingId, 2, listOf(TextNode("title"))))),
+            selection = EditorSelection.Text(TextPosition(headingId, 5), TextPosition(headingId, 5)),
+        )
+
+        val result = assertIs<DispatchResult.Applied>(session.dispatch(
+            EditorCommand.SplitBlock(headingId, 5, NodeId("paragraph"), BuiltInTypes.paragraph),
+        ))
+
+        assertEquals(listOf(HeadingNode(headingId, 2, listOf(TextNode("title"))), ParagraphNode(NodeId("paragraph"))), session.snapshot.document.blocks)
+        assertEquals(EditorSelection.Text(TextPosition(NodeId("paragraph"), 0), TextPosition(NodeId("paragraph"), 0)), result.change.snapshot.selection)
+    }
+
+    @Test
+    fun splitListItemCreatesTheNextSiblingAndLiftPreservesLinearOrder() {
+        val listId = NodeId("ordered")
+        val firstTextId = NodeId("first-text")
+        val secondTextId = NodeId("second-text")
+        val thirdTextId = NodeId("third-text")
+        val list = OrderedListNode(listId, listOf(
+            ListItemNode(NodeId("first-item"), listOf(ParagraphNode(firstTextId, listOf(TextNode("one"))))),
+            ListItemNode(NodeId("second-item"), listOf(ParagraphNode(secondTextId, listOf(TextNode("two"))))),
+            ListItemNode(NodeId("third-item"), listOf(ParagraphNode(thirdTextId, listOf(TextNode("three"))))),
+        ), start = 4)
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("doc"), listOf(list)),
+            selection = EditorSelection.Text(TextPosition(secondTextId, 1), TextPosition(secondTextId, 1)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SplitListItem(
+            itemId = NodeId("second-item"),
+            blockId = secondTextId,
+            offset = 1,
+            newItemId = NodeId("second-item-split"),
+            newBlockId = NodeId("second-text-split"),
+        )))
+        val split = session.snapshot.document.blocks.single() as OrderedListNode
+        assertEquals(listOf("one", "t", "wo", "three"), split.items.map { item ->
+            ((item.content.single() as ParagraphNode).content.single() as TextNode).text
+        })
+        assertEquals(4, split.start)
+
+        val emptyItem = split.items[2]
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.ReplaceText(
+            "",
+            TextPosition(NodeId("second-text-split"), 0),
+            TextPosition(NodeId("second-text-split"), 2),
+        )))
+        val lifted = assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.LiftListItem(emptyItem.id)))
+        assertEquals(3, session.snapshot.document.blocks.size)
+        assertIs<OrderedListNode>(session.snapshot.document.blocks[0])
+        assertIs<ParagraphNode>(session.snapshot.document.blocks[1])
+        val tail = assertIs<OrderedListNode>(session.snapshot.document.blocks[2])
+        assertEquals(7, tail.start)
+        assertEquals(
+            (emptyItem.content.single() as ParagraphNode).id,
+            (lifted.change.snapshot.selection as EditorSelection.Text).head.parentId,
+        )
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun splitListItemRejectsNestedOrMultiBlockItems() {
+        val itemId = NodeId("item")
+        val textId = NodeId("text")
+        val session = EditorSession.create(RichTextDocument(DocumentId("doc"), listOf(
+            BulletListNode(NodeId("list"), listOf(ListItemNode(itemId, listOf(
+                ParagraphNode(textId, listOf(TextNode("one"))),
+                ParagraphNode(NodeId("nested"), listOf(TextNode("two"))),
+            )))),
+        )))
+
+        assertIs<DispatchResult.Rejected>(session.dispatch(EditorCommand.SplitListItem(itemId, textId, 1)))
+        assertEquals(0L, session.snapshot.revision)
+    }
+
+    @Test
+    fun tabIndentsAndShiftTabOutdentsAListItemByOneLevel() {
+        val first = NodeId("first")
+        val second = NodeId("second")
+        val third = NodeId("third")
+        val list = BulletListNode(NodeId("list"), listOf(
+            ListItemNode(NodeId("item-1"), listOf(ParagraphNode(first, listOf(TextNode("one"))))),
+            ListItemNode(NodeId("item-2"), listOf(ParagraphNode(second, listOf(TextNode("two"))))),
+            ListItemNode(NodeId("item-3"), listOf(ParagraphNode(third, listOf(TextNode("three"))))),
+        ))
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("doc"), listOf(list)),
+            selection = EditorSelection.Text(TextPosition(second, 1), TextPosition(second, 1)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.IndentBlock(second)))
+        val indented = session.snapshot.document.blocks.single() as BulletListNode
+        assertEquals(listOf("item-1", "item-3"), indented.items.map { it.id.value })
+        assertIs<BulletListNode>(indented.items.first().content[1])
+        assertEquals("item-2", (indented.items.first().content[1] as BulletListNode).items.single().id.value)
+        assertTrue(session.snapshot.document.validate().isValid)
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.OutdentBlock(second)))
+        val outdented = session.snapshot.document.blocks.single() as BulletListNode
+        assertEquals(listOf("item-1", "item-2", "item-3"), outdented.items.map { it.id.value })
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
     fun codeBlocksRemainEditableAndCanBeConvertedBackToParagraphs() {
         val codeId = NodeId("code")
         val session = EditorSession.create(

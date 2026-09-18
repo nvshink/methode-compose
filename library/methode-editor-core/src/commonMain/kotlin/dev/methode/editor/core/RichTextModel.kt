@@ -24,6 +24,10 @@ public object BuiltInTypes {
     public val orderedList: TypeId = TypeId("core:ordered-list")
     public val listItem: TypeId = TypeId("core:list-item")
     public val codeBlock: TypeId = TypeId("core:code-block")
+    public val todo: TypeId = TypeId("core:todo")
+    public val toggle: TypeId = TypeId("core:toggle")
+    public val quote: TypeId = TypeId("core:quote")
+    public val divider: TypeId = TypeId("core:divider")
     public val text: TypeId = TypeId("core:text")
     public val chip: TypeId = TypeId("core:chip")
 
@@ -41,6 +45,10 @@ public val bulletList: TypeId get() = BuiltInTypes.bulletList
 public val orderedList: TypeId get() = BuiltInTypes.orderedList
 public val listItem: TypeId get() = BuiltInTypes.listItem
 public val codeBlock: TypeId get() = BuiltInTypes.codeBlock
+public val todo: TypeId get() = BuiltInTypes.todo
+public val toggle: TypeId get() = BuiltInTypes.toggle
+public val quote: TypeId get() = BuiltInTypes.quote
+public val divider: TypeId get() = BuiltInTypes.divider
 public val text: TypeId get() = BuiltInTypes.text
 public val chip: TypeId get() = BuiltInTypes.chip
 public val bold: TypeId get() = BuiltInTypes.bold
@@ -116,6 +124,40 @@ public data class CodeBlockNode(
     public val language: String? = null,
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.codeBlock
+}
+
+/** A native checkbox block with editable inline content. */
+public data class TodoNode(
+    override val id: NodeId,
+    public val content: List<RichTextNode> = emptyList(),
+    public val checked: Boolean = false,
+) : BlockNode {
+    override val type: TypeId get() = BuiltInTypes.todo
+}
+
+/** A collapsible block with an editable header and nested child blocks. */
+public data class ToggleNode(
+    override val id: NodeId,
+    public val content: List<RichTextNode> = emptyList(),
+    public val children: List<RichTextNode> = emptyList(),
+    public val expanded: Boolean = true,
+) : BlockNode {
+    override val type: TypeId get() = BuiltInTypes.toggle
+}
+
+/** A quote block with editable inline content. */
+public data class QuoteNode(
+    override val id: NodeId,
+    public val content: List<RichTextNode> = emptyList(),
+) : BlockNode {
+    override val type: TypeId get() = BuiltInTypes.quote
+}
+
+/** A non-text horizontal divider block. */
+public data class DividerNode(
+    override val id: NodeId,
+) : BlockNode {
+    override val type: TypeId get() = BuiltInTypes.divider
 }
 
 public data class TextNode(
@@ -209,15 +251,26 @@ public object RichTextSchemas {
             NodeDefinition(BuiltInTypes.document, NodeKind.DOCUMENT, setOf(
                 BuiltInTypes.paragraph, BuiltInTypes.heading,
                 BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
+                BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote, BuiltInTypes.divider,
             )),
             NodeDefinition(BuiltInTypes.paragraph, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
             NodeDefinition(BuiltInTypes.heading, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
             NodeDefinition(BuiltInTypes.codeBlock, NodeKind.BLOCK, setOf(BuiltInTypes.text)),
+            NodeDefinition(BuiltInTypes.todo, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
+            NodeDefinition(BuiltInTypes.toggle, NodeKind.BLOCK, setOf(
+                BuiltInTypes.text, BuiltInTypes.chip,
+                BuiltInTypes.paragraph, BuiltInTypes.heading, BuiltInTypes.codeBlock,
+                BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote,
+                BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.divider,
+            )),
+            NodeDefinition(BuiltInTypes.quote, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip)),
+            NodeDefinition(BuiltInTypes.divider, NodeKind.BLOCK),
             NodeDefinition(BuiltInTypes.bulletList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
             NodeDefinition(BuiltInTypes.orderedList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
             NodeDefinition(BuiltInTypes.listItem, NodeKind.BLOCK, setOf(
                 BuiltInTypes.paragraph, BuiltInTypes.heading,
                 BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
+                BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote, BuiltInTypes.divider,
             )),
             NodeDefinition(BuiltInTypes.text, NodeKind.INLINE),
             NodeDefinition(BuiltInTypes.chip, NodeKind.INLINE),
@@ -230,8 +283,9 @@ public object RichTextSchemas {
         ),
     )
 
-    public val compiled: CompiledSchema
-        get() = SchemaCompiler.compile(richText).getOrThrow()
+    public val compiled: CompiledSchema by lazy {
+        SchemaCompiler.compile(richText).getOrThrow()
+    }
 }
 
 public data class NodeDefinition(
@@ -295,10 +349,20 @@ private fun builtInNodeDefinition(type: TypeId): NodeDefinition? = when (type) {
     ))
     BuiltInTypes.paragraph, BuiltInTypes.heading -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip))
     BuiltInTypes.codeBlock -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text))
+    BuiltInTypes.todo -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip))
+    BuiltInTypes.toggle -> NodeDefinition(type, NodeKind.BLOCK, setOf(
+        BuiltInTypes.text, BuiltInTypes.chip,
+        BuiltInTypes.paragraph, BuiltInTypes.heading, BuiltInTypes.codeBlock,
+        BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote,
+        BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.divider,
+    ))
+    BuiltInTypes.quote -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.text, BuiltInTypes.chip))
+    BuiltInTypes.divider -> NodeDefinition(type, NodeKind.BLOCK)
     BuiltInTypes.bulletList, BuiltInTypes.orderedList -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.listItem))
     BuiltInTypes.listItem -> NodeDefinition(type, NodeKind.BLOCK, setOf(
         BuiltInTypes.paragraph, BuiltInTypes.heading,
         BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.codeBlock,
+        BuiltInTypes.todo, BuiltInTypes.toggle, BuiltInTypes.quote, BuiltInTypes.divider,
     ))
     BuiltInTypes.text -> NodeDefinition(type, NodeKind.INLINE)
     BuiltInTypes.chip -> NodeDefinition(type, NodeKind.INLINE)
@@ -662,6 +726,17 @@ public object SchemaValidator {
                 validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
             }
             is CodeBlockNode -> validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
+            is TodoNode -> {
+                validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
+            }
+            is ToggleNode -> {
+                validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
+                node.children.forEachIndexed { index, child ->
+                    validateNode(child, node.type, "$path.children[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
+                }
+            }
+            is QuoteNode -> validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
+            is DividerNode -> Unit
             is BulletListNode -> node.items.forEachIndexed { index, item ->
                 validateNode(item, node.type, "$path.items[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
             }
@@ -769,6 +844,13 @@ public object DocumentNormalizer {
             content = normalizeInlineContent(node.content),
         )
         is CodeBlockNode -> node.copy(content = normalizeInlineContent(node.content, allowMarks = false))
+        is TodoNode -> node.copy(content = normalizeInlineContent(node.content))
+        is ToggleNode -> node.copy(
+            content = normalizeInlineContent(node.content),
+            children = node.children.map(::normalizeNode),
+        )
+        is QuoteNode -> node.copy(content = normalizeInlineContent(node.content))
+        is DividerNode -> node
         is BulletListNode -> node.copy(items = node.items.map { normalizeNode(it) as ListItemNode })
         is OrderedListNode -> node.copy(
             items = node.items.map { normalizeNode(it) as ListItemNode },
@@ -827,6 +909,10 @@ private fun textLength(node: RichTextNode): Int = when (node) {
     is ParagraphNode -> node.content.sumOf(::textLength)
     is HeadingNode -> node.content.sumOf(::textLength)
     is CodeBlockNode -> node.content.sumOf(::textLength)
+    is TodoNode -> node.content.sumOf(::textLength)
+    is ToggleNode -> node.content.sumOf(::textLength) + node.children.sumOf(::textLength)
+    is QuoteNode -> node.content.sumOf(::textLength)
+    is DividerNode -> 0
     is BulletListNode -> node.items.sumOf(::textLength)
     is OrderedListNode -> node.items.sumOf(::textLength)
     is ListItemNode -> node.content.sumOf(::textLength)

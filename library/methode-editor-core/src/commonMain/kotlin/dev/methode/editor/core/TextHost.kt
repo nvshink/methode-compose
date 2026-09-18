@@ -17,6 +17,9 @@ internal fun textHosts(node: RichTextNode): List<TextHost> = when (node) {
     is ParagraphNode -> listOf(TextHost(node.id, node.content))
     is HeadingNode -> listOf(TextHost(node.id, node.content))
     is CodeBlockNode -> listOf(TextHost(node.id, node.content))
+    is TodoNode -> listOf(TextHost(node.id, node.content))
+    is ToggleNode -> listOf(TextHost(node.id, node.content)) + node.children.flatMap(::textHosts)
+    is QuoteNode -> listOf(TextHost(node.id, node.content))
     is BulletListNode -> node.items.flatMap(::textHosts)
     is OrderedListNode -> node.items.flatMap(::textHosts)
     is ListItemNode -> node.content.flatMap(::textHosts)
@@ -40,6 +43,7 @@ internal fun findRichTextNode(node: RichTextNode, id: NodeId): RichTextNode? {
         is BulletListNode -> node.items.firstNotNullOfOrNull { findRichTextNode(it, id) }
         is OrderedListNode -> node.items.firstNotNullOfOrNull { findRichTextNode(it, id) }
         is ListItemNode -> node.content.firstNotNullOfOrNull { findRichTextNode(it, id) }
+        is ToggleNode -> node.children.firstNotNullOfOrNull { findRichTextNode(it, id) }
         else -> null
     }
 }
@@ -51,7 +55,8 @@ internal fun listItemIdForTextHost(document: RichTextDocument, hostId: NodeId): 
             is DocumentNode -> node.content.firstNotNullOfOrNull { visit(it) }
             is BulletListNode -> node.items.firstNotNullOfOrNull { visit(it, it.id) }
             is OrderedListNode -> node.items.firstNotNullOfOrNull { visit(it, it.id) }
-            is ListItemNode -> node.content.firstNotNullOfOrNull { visit(it, node.id) }
+        is ListItemNode -> node.content.firstNotNullOfOrNull { visit(it, node.id) }
+            is ToggleNode -> node.children.firstNotNullOfOrNull { visit(it, itemId) }
             else -> null
         }
     }

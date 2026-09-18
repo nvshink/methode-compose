@@ -33,7 +33,8 @@
 | Класс | Встроенные типы v0.1 | Поведение |
 |---|---|---|
 | root | `core:doc` | содержит blocks |
-| text block | paragraph, heading, code block, list item | редактируемый inline content; code block mark-free |
+| text block | paragraph, heading, code block, todo, toggle, quote, list item | редактируемый inline content; code block mark-free |
+| divider | divider | non-text horizontal separator |
 | structural | bullet list, ordered list | задаёт вложенность |
 | text | `core:text` | текст + marks |
 | atomic inline | `core:chip` | один logical caret position, payload и plain-text fallback |
@@ -149,6 +150,14 @@ data class EditorChange(
 состояние текста. `MethodeBasicTextField` подключает один surface policy, а
 `MethodeTextField` использует тот же controller для heterogeneous document.
 
+В Compose block-start markers (`# `, `## `, `### `, `1. `, `* `, `- `,
+`[] `, `> `, `" `, ````` и точный `---`) не
+коммитятся как промежуточный текст. При совпадении callback планирует
+распознавание в coroutine scope редактора, а Compose продолжает показывать
+предыдущий canonical snapshot до применения одной итоговой операции: marker
+удаляется, документ получает новый тип блока, и отображается очищенный текст.
+Для headless controller распознавание по умолчанию остаётся синхронным.
+
 ## 8. History
 
 History хранит accepted local transactions и inverse operations, а не полные Compose buffers. Consecutive typing объединяется по документированному grouping policy; structural commands, selection discontinuity и timeout закрывают group.
@@ -203,6 +212,47 @@ MethodeTextField(documentState)   // heterogeneous document, cross-block editing
 val state = rememberMethodeTextFieldState(document)
 MethodeTextField(state)
 ```
+
+`MethodeTextFieldState.content` предоставляет текущее каноническое
+`RichTextDocument`, включая уровни заголовков и inline-содержимое. Это read-only
+проекция состояния редактора, а не отдельная копия документа.
+
+При вводе в документ префикса `# `, `## ` или `### ` текущий текстовый блок
+автоматически становится заголовком h1…h3; префикс без пробела не распознаётся.
+Также поддерживаются `1. ` для numbered list и `* ` для bullet list.
+`- ` создаёт bullet list, `[] ` — unchecked todo, `> ` — toggle, `" ` — quote,
+````` — code block, а точный `---` — divider. Shortcut-заголовки ограничены
+H1–H3 по Notion-поведению; программные H4–H6 остаются доступными.
+
+Набор распознаваемых правил можно расширить через `EditorBlockInputRule` и
+параметр `EditorTextController.blockInputRules`; правило возвращает удаляемый
+префикс и обычную `EditorCommand`, поэтому новая структурная операция получает
+тот же undo-контракт.
+
+### Переход по Enter
+
+В `MethodeTextField` добавление нового абзаца — независимо от физической или
+экранной клавиатуры — сначала удаляет выделение (если оно есть), затем
+применяет правило текущего text host и переводит focus на caret из итогового
+snapshot. Для IME committed одиночный `\n` обрабатывается как Enter; literal
+перенос сохраняется только в code block.
+
+| Текущий блок | Действие по Enter |
+|---|---|
+| paragraph | следующий блок — paragraph |
+| heading h1–h6 | текущая часть сохраняет уровень; следующий блок — paragraph |
+| непустой ordered list item | следующий item того же списка |
+| пустой ordered list item | item выходит в paragraph; порядок и нумерация сохраняются |
+| непустой bullet list item | следующая строка того же списка |
+| пустой bullet list item | item выходит в paragraph |
+| code block | `\n` внутри текущего code block |
+
+Переходы между list item поддерживают только плоский item с одним paragraph;
+вложенные блоки и вложенные списки не являются частью этого контракта. Для
+`MethodeTextField` действует жёсткое правило последовательности: новый блок
+может появиться только соседним top-level блоком; попытка разделить вложенный
+блок отклоняется без изменения документа. Разделение list item создаёт только
+следующий соседний item того же списка.
 
 `EditorTextController` — нейтральная прослойка для собственного UI:
 

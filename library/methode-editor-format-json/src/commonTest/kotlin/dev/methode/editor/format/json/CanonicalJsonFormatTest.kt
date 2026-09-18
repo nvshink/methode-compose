@@ -3,6 +3,7 @@ package dev.methode.editor.format.json
 import dev.methode.editor.core.Bold
 import dev.methode.editor.core.ChipNode
 import dev.methode.editor.core.CodeBlockNode
+import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.DocumentId
 import dev.methode.editor.core.DocumentNode
 import dev.methode.editor.core.DiagnosticCode
@@ -10,8 +11,11 @@ import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.Link
 import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.ParagraphNode
+import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.TextNode
+import dev.methode.editor.core.TodoNode
+import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.UnknownNode
 import kotlin.test.Test
@@ -100,6 +104,27 @@ class CanonicalJsonFormatTest {
             ),
         )
 
+        val encoded = CanonicalJsonFormat.encode(document)
+        val decoded = CanonicalJsonFormat.decode(encoded)
+        assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
+        assertEquals(document, decoded.getOrThrow())
+    }
+
+    @Test
+    fun roundTripsNotionBlocks() {
+        val document = RichTextDocument(
+            DocumentId("notion"),
+            listOf(
+                TodoNode(NodeId("todo"), listOf(TextNode("ship")), checked = true),
+                ToggleNode(
+                    NodeId("toggle"),
+                    listOf(TextNode("details")),
+                    children = listOf(QuoteNode(NodeId("quote"), listOf(TextNode("quoted")))),
+                    expanded = false,
+                ),
+                DividerNode(NodeId("divider")),
+            ),
+        )
         val encoded = CanonicalJsonFormat.encode(document)
         val decoded = CanonicalJsonFormat.decode(encoded)
         assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())

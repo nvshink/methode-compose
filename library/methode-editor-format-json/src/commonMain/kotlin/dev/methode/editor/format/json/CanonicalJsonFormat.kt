@@ -5,6 +5,7 @@ import dev.methode.editor.core.Bold
 import dev.methode.editor.core.BulletListNode
 import dev.methode.editor.core.ChipNode
 import dev.methode.editor.core.CodeBlockNode
+import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.Diagnostic
 import dev.methode.editor.core.DiagnosticCode
 import dev.methode.editor.core.DiagnosticSeverity
@@ -24,11 +25,14 @@ import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.NodeKind
 import dev.methode.editor.core.OrderedListNode
 import dev.methode.editor.core.ParagraphNode
+import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.RichTextNode
 import dev.methode.editor.core.RichTextSchemas
 import dev.methode.editor.core.SchemaRef
 import dev.methode.editor.core.TextNode
+import dev.methode.editor.core.TodoNode
+import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.UnknownNode
 import dev.methode.editor.core.validate
@@ -175,6 +179,24 @@ public object CanonicalJsonFormat {
                 decodeInlineContent(json.requiredArray("content", path), "$path.content"),
                 json.optionalString("language", path),
             )
+            "core:todo" -> TodoNode(
+                json.requiredNodeId(path),
+                decodeInlineContent(json.requiredArray("content", path), "$path.content"),
+                json.optionalBoolean("checked", path) ?: false,
+            )
+            "core:toggle" -> ToggleNode(
+                json.requiredNodeId(path),
+                decodeInlineContent(json.requiredArray("content", path), "$path.content"),
+                json["children"]?.asArray("$path.children")?.mapIndexed { index, child ->
+                    decodeBlock(child.asObject("$path.children[$index]"), "$path.children[$index]")
+                }.orEmpty(),
+                json.optionalBoolean("expanded", path) ?: true,
+            )
+            "core:quote" -> QuoteNode(
+                json.requiredNodeId(path),
+                decodeInlineContent(json.requiredArray("content", path), "$path.content"),
+            )
+            "core:divider" -> DividerNode(json.requiredNodeId(path))
             "core:bullet-list" -> BulletListNode(
                 json.requiredNodeId(path),
                 json.requiredArray("items", path).mapIndexed { index, item -> decodeListItem(item.asObject("$path.items[$index]"), "$path.items[$index]") },
@@ -266,6 +288,28 @@ public object CanonicalJsonFormat {
             node.language?.let { put("language", it) }
             putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
         }
+        is TodoNode -> buildJsonObject {
+            put("type", "core:todo")
+            put("id", node.id.value)
+            put("checked", node.checked)
+            putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
+        }
+        is ToggleNode -> buildJsonObject {
+            put("type", "core:toggle")
+            put("id", node.id.value)
+            put("expanded", node.expanded)
+            putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
+            putJsonArray("children") { node.children.forEach { add(nodeElement(it)) } }
+        }
+        is QuoteNode -> buildJsonObject {
+            put("type", "core:quote")
+            put("id", node.id.value)
+            putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
+        }
+        is DividerNode -> buildJsonObject {
+            put("type", "core:divider")
+            put("id", node.id.value)
+        }
         is BulletListNode -> buildJsonObject {
             put("type", "core:bullet-list")
             put("id", node.id.value)
@@ -332,6 +376,9 @@ public object CanonicalJsonFormat {
         is ParagraphNode -> node.content.flatMap(::unknownRawDiagnostics)
         is HeadingNode -> node.content.flatMap(::unknownRawDiagnostics)
         is CodeBlockNode -> node.content.flatMap(::unknownRawDiagnostics)
+        is TodoNode -> node.content.flatMap(::unknownRawDiagnostics)
+        is ToggleNode -> node.content.flatMap(::unknownRawDiagnostics) + node.children.flatMap(::unknownRawDiagnostics)
+        is QuoteNode -> node.content.flatMap(::unknownRawDiagnostics)
         is BulletListNode -> node.items.flatMap(::unknownRawDiagnostics)
         is OrderedListNode -> node.items.flatMap(::unknownRawDiagnostics)
         is ListItemNode -> node.content.flatMap(::unknownRawDiagnostics)
@@ -362,6 +409,13 @@ public object CanonicalJsonFormat {
     private fun JsonObject.optionalInt(name: String, path: String): Int? = this[name]?.let {
         it.asPrimitive("$path.$name").takeUnless(JsonPrimitive::isString)?.intOrNull
             ?: fail(DiagnosticCode.INVALID_FIELD, "Field '$name' must be an integer.", "$path.$name")
+    }
+
+    private fun JsonObject.optionalBoolean(name: String, path: String): Boolean? = this[name]?.let {
+        val primitive = it.asPrimitive("$path.$name")
+        if (primitive.isString) fail(DiagnosticCode.INVALID_FIELD, "Field '$name' must be a boolean.", "$path.$name")
+        primitive.content.toBooleanStrictOrNull()
+            ?: fail(DiagnosticCode.INVALID_FIELD, "Field '$name' must be a boolean.", "$path.$name")
     }
 
     private fun JsonObject.requiredArray(name: String, path: String): JsonArray = required(name, path).asArray("$path.$name")

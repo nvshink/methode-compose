@@ -15,6 +15,47 @@ public data class EditorTextHostState(
     public val selection: EditorTextRange,
 )
 
+/** The structural command produced by a block-start input rule. */
+public data class EditorBlockInputMatch(
+    public val prefix: String,
+    public val command: EditorCommand,
+)
+
+/** Extensible matcher for committed text at the start of an editable block. */
+public fun interface EditorBlockInputRule {
+    public fun match(text: String, blockId: NodeId): EditorBlockInputMatch?
+}
+
+/** Built-in markdown-style block-start rules used by [EditorTextController]. */
+public fun defaultEditorBlockInputRules(): List<EditorBlockInputRule> = listOf(
+    EditorBlockInputRule { text, blockId ->
+        if (!text.startsWith("```")) null else EditorBlockInputMatch(
+            prefix = "```",
+            command = EditorCommand.SetBlockType(blockId, BuiltInTypes.codeBlock),
+        )
+    },
+) + (3 downTo 1).map { level ->
+    markerRule("#".repeat(level)) { blockId ->
+        EditorCommand.SetBlockType(blockId, BuiltInTypes.heading, headingLevel = level)
+    }
+} + listOf(
+    markerRule("1.") { blockId -> EditorCommand.WrapList(listOf(blockId), ordered = true) },
+    markerRule("*") { blockId -> EditorCommand.WrapList(listOf(blockId), ordered = false) },
+    markerRule("-") { blockId -> EditorCommand.WrapList(listOf(blockId), ordered = false) },
+    markerRule("[]") { blockId -> EditorCommand.SetBlockType(blockId, BuiltInTypes.todo) },
+    markerRule(">") { blockId -> EditorCommand.SetBlockType(blockId, BuiltInTypes.toggle) },
+    markerRule("\"") { blockId -> EditorCommand.SetBlockType(blockId, BuiltInTypes.quote) },
+    EditorBlockInputRule { text, blockId ->
+        if (text == "---") EditorBlockInputMatch("---", EditorCommand.SetBlockType(blockId, BuiltInTypes.divider)) else null
+    },
+)
+
+private fun markerRule(marker: String, command: (NodeId) -> EditorCommand): EditorBlockInputRule =
+    EditorBlockInputRule { text, blockId ->
+        val prefix = "$marker "
+        if (text.startsWith(prefix)) EditorBlockInputMatch(prefix, command(blockId)) else null
+    }
+
 /**
  * UI-neutral text input bridge over [EditorSession].
  *
@@ -24,6 +65,9 @@ public data class EditorTextHostState(
 public class EditorTextController(
     public val session: EditorSession,
     public val singleHost: Boolean = false,
+    public val blockInputRules: List<EditorBlockInputRule> = defaultEditorBlockInputRules(),
+    /** Rejects commands that would create a block inside another block. */
+    public val sequentialBlocksOnly: Boolean = false,
 ) {
     private data class Buffer(
         var committedText: String,
@@ -68,12 +112,15 @@ public class EditorTextController(
     /**
      * Applies a complete value from an arbitrary text widget.
      * Returns null while the value is only an active IME composition.
+     * When [deferBlockInput] is true, the text is committed first and a later
+     * call to [applyBlockInputRule] performs block-start recognition.
      */
     public fun applyTextChange(
         id: NodeId,
         text: String,
         selection: EditorTextRange,
         composing: Boolean,
+        deferBlockInput: Boolean = false,
     ): DispatchResult? {
         val canonical = session.snapshot.document.textHosts().firstOrNull { it.id == id }
             ?: return rejected(Diagnostic(DiagnosticCode.INVALID_FIELD, "Text host was not found.", nodeId = id))
@@ -86,7 +133,10 @@ public class EditorTextController(
         }
         buffer.displayText = text
         buffer.selection = selection
-        if (composing) {
+        // A composing IME may report the delimiter with a non-standard cursor
+        // range. The input rule itself validates the required trailing space.
+        val blockInputCandidate = composing && blockInputMatch(id, text) != null
+        if (composing && !blockInputCandidate) {
             if (buffer.compositionBaseText == null) buffer.compositionBaseText = buffer.committedText
             notifyListeners()
             return null
@@ -118,7 +168,7 @@ public class EditorTextController(
         if (result is DispatchResult.Applied) {
             buffer.committedText = session.snapshot.document.textHosts().firstOrNull { it.id == id }?.text ?: text
             val beforeRules = snapshot.revision
-            applyRealtimeInputRule(id)
+            applyRealtimeInputRule(id, applyBlockInput = !deferBlockInput)
             buffer.pendingText = null
             if (snapshot.revision == beforeRules) {
                 val desired = EditorSelection.Text(
@@ -150,7 +200,37 @@ public class EditorTextController(
         )
     }
 
+    /** Returns whether the current text starts with a registered block marker. */
+    public fun hasBlockInputMatch(id: NodeId): Boolean {
+        val text = snapshot.document.textHosts().firstOrNull { it.id == id }?.text ?: return false
+        return hasBlockInputMatch(id, text)
+    }
+
+    /** Returns whether [text] starts with a registered block marker for [id]. */
+    public fun hasBlockInputMatch(id: NodeId, text: String): Boolean = blockInputMatch(id, text) != null
+
+    /** Applies the registered block marker at [id], if one is currently present. */
+    public fun applyBlockInputRule(id: NodeId): Boolean {
+        val matched = applyBlockInputRuleInternal(id)
+        if (matched) {
+            snapshot.document.textHosts()
+                .firstOrNull { it.id == id }
+                ?.text
+                ?.let { reconcileBuffer(id, it) }
+        }
+        return matched
+    }
+
     public fun dispatch(command: EditorCommand): DispatchResult {
+        if (sequentialBlocksOnly && command is EditorCommand.SplitBlock &&
+            snapshot.document.blocks.none { it.id == command.blockId }
+        ) {
+            return rejected(Diagnostic(
+                DiagnosticCode.POLICY_REJECTED,
+                "Blocks in this surface must be created as consecutive top-level blocks.",
+                nodeId = command.blockId,
+            ))
+        }
         if (singleHost) {
             basicSurfaceDiagnostic(command)?.let { return rejected(it) }
             if (command is EditorCommand.SplitBlock && listItemIdForTextHost(snapshot.document, command.blockId) == null) {
@@ -215,7 +295,7 @@ public class EditorTextController(
         notifyListeners()
     }
 
-    private fun applyRealtimeInputRule(id: NodeId) {
+    private fun applyRealtimeInputRule(id: NodeId, applyBlockInput: Boolean = true) {
         val text = snapshot.document.textHosts().firstOrNull { it.id == id }?.text ?: return
         val end = text.length
         fun replaceFormatted(delimiter: String, mark: Mark): Boolean {
@@ -249,39 +329,19 @@ public class EditorTextController(
         if (replaceFormatted("`", InlineCode)) return
         if (replaceFormatted("*", Italic)) return
 
+        if (applyBlockInput && applyBlockInputRuleInternal(id)) return
+    }
+
+    private fun applyBlockInputRuleInternal(id: NodeId): Boolean {
+        val text = snapshot.document.textHosts().firstOrNull { it.id == id }?.text ?: return false
+        val match = blockInputMatch(id, text) ?: return false
+        return dispatch(EditorCommand.ApplyBlockInputRule(id, match.prefix, match.command)) is DispatchResult.Applied
+    }
+
+    private fun blockInputMatch(id: NodeId, text: String): EditorBlockInputMatch? {
         val node = findRichTextNode(snapshot.document.root, id)
-        val topLevel = snapshot.document.blocks.any { it.id == id }
-        if (!singleHost && topLevel && (node is ParagraphNode || node is HeadingNode)) {
-            val rule = when {
-                text.startsWith("```") -> Triple("```", BuiltInTypes.codeBlock, null)
-                text.startsWith("# ") && text.length > 2 -> Triple("# ", BuiltInTypes.heading, 1)
-                else -> null
-            }
-            if (rule != null) {
-                dispatch(EditorCommand.ReplaceText("", TextPosition(id, 0), TextPosition(id, rule.first.length)))
-                val result = dispatch(EditorCommand.SetBlockType(id, rule.second, headingLevel = rule.third ?: 1))
-                if (result is DispatchResult.Applied) {
-                    session.coalesceLastHistoryEntry()
-                    session.coalesceLastHistoryEntry()
-                    val length = text.length - rule.first.length
-                    dispatch(EditorCommand.SetSelection(EditorSelection.Text(TextPosition(id, length), TextPosition(id, length))))
-                }
-                return
-            }
-        }
-        val listRule = when {
-            text.startsWith("- ") -> false
-            text.startsWith("1. ") -> true
-            else -> null
-        }
-        if (listRule != null && text.length > 2) {
-            dispatch(EditorCommand.ReplaceText("", TextPosition(id, 0), TextPosition(id, if (listRule) 3 else 2)))
-            val result = dispatch(EditorCommand.WrapList(listOf(id), ordered = listRule))
-            if (result is DispatchResult.Applied) {
-                session.coalesceLastHistoryEntry()
-                session.coalesceLastHistoryEntry()
-            }
-        }
+        if (singleHost || node !is BlockNode || node is DividerNode || inlineContentForInputRule(node) == null) return null
+        return blockInputRules.firstNotNullOfOrNull { it.match(text, id) }
     }
 
     private fun commandSelection(command: EditorCommand): EditorSelection.Text? = when (command) {
@@ -306,6 +366,16 @@ public class EditorTextController(
     private fun notifyListeners() {
         if (!disposed) listeners.toList().forEach { it(this) }
     }
+}
+
+private fun inlineContentForInputRule(node: BlockNode): List<RichTextNode>? = when (node) {
+    is ParagraphNode -> node.content
+    is HeadingNode -> node.content
+    is CodeBlockNode -> node.content
+    is TodoNode -> node.content
+    is ToggleNode -> node.content
+    is QuoteNode -> node.content
+    else -> null
 }
 
 private fun EditorTextRange.isValidFor(text: String): Boolean =

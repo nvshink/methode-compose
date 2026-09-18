@@ -3,6 +3,7 @@
 package dev.methode.editor.compose
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -59,6 +61,7 @@ import dev.methode.editor.core.BulletListNode
 import dev.methode.editor.core.ChipDefinition
 import dev.methode.editor.core.ChipNode
 import dev.methode.editor.core.CodeBlockNode
+import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.DispatchResult
 import dev.methode.editor.core.Diagnostic
 import dev.methode.editor.core.DiagnosticCode
@@ -79,11 +82,18 @@ import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.OrderedListNode
 import dev.methode.editor.core.ParagraphNode
+import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.RichTextNode
 import dev.methode.editor.core.ResolvedTextSelection
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
+import dev.methode.editor.core.TodoNode
+import dev.methode.editor.core.ToggleNode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.resolveTextSelection
 import dev.methode.editor.core.textHosts
@@ -177,6 +187,10 @@ public class MethodeEditorRendererSlots(
     public val orderedList: MethodeEditorBlockRenderer? = null,
     public val byType: Map<TypeId, MethodeEditorBlockRenderer> = emptyMap(),
     public val fallback: MethodeEditorBlockRenderer? = null,
+    public val todo: MethodeEditorBlockRenderer? = null,
+    public val toggle: MethodeEditorBlockRenderer? = null,
+    public val quote: MethodeEditorBlockRenderer? = null,
+    public val divider: MethodeEditorBlockRenderer? = null,
 )
 
 public typealias MethodeEditorBlockRenderer = @Composable (MethodeEditorBlockState) -> Unit
@@ -212,6 +226,9 @@ public class MethodeBasicTextFieldState internal constructor(
 public class MethodeTextFieldState internal constructor(
     public val editor: MethodeEditorState,
 ) {
+    /** The current canonical document content. */
+    public val content: RichTextDocument get() = editor.document
+
     public fun insertChip(chip: ChipDefinition): DispatchResult = editor.insertChip(chip)
 }
 
@@ -238,7 +255,11 @@ public class MethodeEditorState public constructor(
 
     public constructor(session: EditorSession) : this(EditorTextController(session))
 
-    internal constructor(session: EditorSession, singleHost: Boolean) : this(EditorTextController(session, singleHost))
+    internal constructor(
+        session: EditorSession,
+        singleHost: Boolean,
+        sequentialBlocksOnly: Boolean = false,
+    ) : this(EditorTextController(session, singleHost, sequentialBlocksOnly = sequentialBlocksOnly))
 
     public constructor(
         initialDocument: RichTextDocument,
@@ -257,6 +278,8 @@ public class MethodeEditorState public constructor(
     private var clipboardAdapterState by mutableStateOf<MethodeEditorClipboardAdapter?>(null)
     private val holders = LinkedHashMap<NodeId, MethodeEditorBlockState>()
     private val textStates = LinkedHashMap<NodeId, MethodeEditorTextBlockState>()
+    private var recognitionScope: CoroutineScope? = null
+    private val blockInputJobs = LinkedHashMap<NodeId, Job>()
 
     public val snapshot: EditorSnapshot get() = snapshotState
     public val document: RichTextDocument get() = snapshotState.document
@@ -278,11 +301,21 @@ public class MethodeEditorState public constructor(
 
     /** Returns the stable state-based text buffer for any editable text host, including list items. */
     public fun textBlockState(id: NodeId): MethodeEditorTextBlockState? {
-        val text = controller.host(id)?.text ?: return null
-        return textStates.getOrPut(id) { MethodeEditorTextBlockState(id, text) }
+        val host = controller.host(id) ?: return null
+        return textStates.getOrPut(id) {
+            MethodeEditorTextBlockState(id, host.text).also { textState ->
+                textState.textFieldState.edit {
+                    selection = TextRange(host.selection.start, host.selection.endExclusive)
+                }
+            }
+        }
     }
 
     internal val retainedTextBufferCount: Int get() = textStates.size
+
+    internal fun attachRecognitionScope(scope: CoroutineScope) {
+        recognitionScope = scope
+    }
 
     /** Content type is intentionally the renderer type, not the block ID. */
     public fun contentType(id: NodeId): TypeId = holders[id]?.block?.type ?: TypeId("core:unknown")
@@ -305,8 +338,12 @@ public class MethodeEditorState public constructor(
 
     public fun removeLink(): DispatchResult = dispatch(EditorCommand.RemoveLink())
 
-    public fun splitBlock(id: NodeId, offset: Int, newBlockId: NodeId = NodeId("${id.value}-split-${snapshot.revision + 1}")): DispatchResult =
-        dispatch(EditorCommand.SplitBlock(id, offset, newBlockId))
+    public fun splitBlock(id: NodeId, offset: Int, newBlockId: NodeId = NodeId("${id.value}-split-${snapshot.revision + 1}")): DispatchResult {
+        val newBlockType = (findNode(document.root, id) as? HeadingNode)?.let {
+            dev.methode.editor.core.BuiltInTypes.paragraph
+        }
+        return dispatch(EditorCommand.SplitBlock(id, offset, newBlockId, newBlockType))
+    }
 
     public fun wrapInList(blockIds: List<NodeId>, ordered: Boolean = false): DispatchResult =
         dispatch(EditorCommand.WrapList(blockIds, ordered = ordered))
@@ -374,7 +411,51 @@ public class MethodeEditorState public constructor(
         if (focusRequestState == request) focusRequestState = null
     }
 
-    internal fun onTextFieldChange(id: NodeId, text: String, selection: TextRange, composing: Boolean) {
+    internal fun onTextFieldChange(id: NodeId, text: String, selection: TextRange, composing: Boolean): Boolean {
+        val beforeRevision = snapshot.revision
+        val beforeDocument = document
+        val wasFocused = focusedIdState == id
+        val canonicalText = controller.host(id)?.text
+        val newlineOffset = if (!composing && canonicalText != null && findNode(document.root, id) !is CodeBlockNode) {
+            insertedNewlineOffset(canonicalText, text)
+        } else null
+        if (newlineOffset != null) {
+            val withoutNewline = text.removeRange(newlineOffset, newlineOffset + 1)
+            val sanitizedSelection = TextRange(
+                selection.start.mapAfterRemoved(newlineOffset),
+                selection.end.mapAfterRemoved(newlineOffset),
+            )
+            val sanitized = controller.applyTextChange(
+                id = id,
+                text = withoutNewline,
+                selection = EditorTextRange(sanitizedSelection.start, sanitizedSelection.end),
+                composing = false,
+            )
+            if (sanitized is DispatchResult.Rejected) {
+                textStates[id]?.reconcile(canonicalText.orEmpty(), null)
+                return false
+            }
+            val caret = (snapshot.selection as? EditorSelection.Text)
+                ?.takeIf { it.anchor.parentId == id && it.head.parentId == id }
+                ?.head?.offset
+                ?: sanitizedSelection.start
+            textStates[id]?.reconcile(controller.host(id)?.text.orEmpty(), TextRange(caret))
+            handleEnter(id, TextRange(caret))
+            return snapshot.revision != beforeRevision
+        }
+        if (recognitionScope != null && controller.hasBlockInputMatch(id, text)) {
+            // A controlled BasicTextField can report the marker once more after
+            // the async conversion already replaced its value. Do not replay
+            // the completed conversion against the newly-created list item.
+            if (blockInputJobs[id]?.isCompleted == true) {
+                blockInputJobs.remove(id)
+                return true
+            }
+            scheduleBlockInputRecognition(id, text, selection, composing)
+            // The candidate is intentionally not committed to the text field. Returning
+            // true also clears a possible composing value before the coroutine applies it.
+            return true
+        }
         val result = controller.applyTextChange(
             id = id,
             text = text,
@@ -383,6 +464,39 @@ public class MethodeEditorState public constructor(
         )
         if (result is DispatchResult.Rejected) {
             textStates[id]?.reconcile(controller.host(id)?.text.orEmpty(), null)
+        }
+        val changed = snapshot.revision != beforeRevision
+        if (recognitionScope != null) {
+            blockInputJobs.remove(id)?.cancel()
+            return changed
+        }
+        if (changed && wasFocused && blockInputChanged(beforeDocument, document, id)) {
+            (snapshot.selection as? EditorSelection.Text)
+                ?.head
+                ?.let { requestFocus(it.parentId, it.offset) }
+        }
+        return changed
+    }
+
+    private fun scheduleBlockInputRecognition(id: NodeId, text: String, selection: TextRange, composing: Boolean) {
+        val scope = recognitionScope ?: return
+        blockInputJobs.remove(id)?.cancel()
+        blockInputJobs[id] = scope.launch {
+            // Give a subsequent IME callback a chance to replace this candidate.
+            yield()
+            if (disposed || !controller.hasBlockInputMatch(id, text)) return@launch
+            val beforeDocument = document
+            controller.applyTextChange(
+                id = id,
+                text = text,
+                selection = EditorTextRange(selection.start, selection.end),
+                composing = composing,
+            )
+            if (focusedIdState == id && blockInputChanged(beforeDocument, document, id)) {
+                (snapshot.selection as? EditorSelection.Text)
+                    ?.head
+                    ?.let { requestFocus(it.parentId, it.offset) }
+            }
         }
     }
 
@@ -437,31 +551,14 @@ public class MethodeEditorState public constructor(
             return true
         }
         when (event.key) {
-            Key.Enter -> {
-                if (findNode(document.root, id) is CodeBlockNode) {
-                    if (field.text.isEmpty() && collapsed && next == null) {
-                        dispatch(EditorCommand.SetBlockType(id, dev.methode.editor.core.BuiltInTypes.paragraph))
-                    } else {
-                        if (!collapsed) dispatch(EditorCommand.DeleteText(TextPosition(id, selection.min), TextPosition(id, selection.max)))
-                        dispatch(EditorCommand.InsertText("\n", TextPosition(id, selection.min)))
-                    }
-                    return true
-                }
-                val start = selection.min
-                if (!collapsed) dispatch(EditorCommand.DeleteText(TextPosition(id, start), TextPosition(id, selection.max)))
-                val itemId = controller.listItemIdForHost(id)
-                val result = if (collapsed && field.text.isEmpty() && itemId != null) {
-                    dispatch(EditorCommand.LiftListItem(itemId))
-                } else if (controller.singleHost && itemId == null) {
-                    dispatch(EditorCommand.InsertText("\n", TextPosition(id, start)))
+            Key.Enter -> return handleEnter(id)
+            Key.Tab -> {
+                val result = if (event.isShiftPressed) {
+                    dispatch(EditorCommand.OutdentBlock(id))
                 } else {
-                    splitBlock(id, start)
+                    dispatch(EditorCommand.IndentBlock(id))
                 }
-                if (result is DispatchResult.Applied) {
-                    val caret = (result.change.snapshot.selection as? EditorSelection.Text)?.head
-                    caret?.let { requestFocus(it.parentId, it.offset) }
-                }
-                return true
+                return result is DispatchResult.Applied
             }
             Key.Backspace -> if (collapsed && selection.start == 0 && previous != null) {
                 val previousLength = controller.host(previous)?.text?.length ?: 0
@@ -502,10 +599,76 @@ public class MethodeEditorState public constructor(
         return false
     }
 
+    internal fun handleEnter(id: NodeId, selectionOverride: TextRange? = null): Boolean {
+        val field = textStates[id] ?: return false
+        var selection = selectionOverride ?: field.selection
+        if (!selection.collapsed) {
+            val deleted = dispatch(EditorCommand.DeleteText(TextPosition(id, selection.min), TextPosition(id, selection.max)))
+            if (deleted !is DispatchResult.Applied) return true
+            selection = field.selection
+        }
+        val start = selection.min
+        val node = findNode(document.root, id)
+        val itemId = controller.listItemIdForHost(id)
+        val text = controller.host(id)?.text ?: field.text
+        val result = when {
+            node is CodeBlockNode -> dispatch(EditorCommand.InsertText("\n", TextPosition(id, start)))
+            itemId != null -> if (text.isEmpty()) {
+                dispatch(EditorCommand.LiftListItem(itemId))
+            } else {
+                val suffix = snapshot.revision + 1
+                dispatch(EditorCommand.SplitListItem(
+                    itemId = itemId,
+                    blockId = id,
+                    offset = start,
+                    newItemId = NodeId("${itemId.value}-split-$suffix"),
+                    newBlockId = NodeId("${id.value}-split-$suffix"),
+                ))
+            }
+            controller.singleHost -> dispatch(EditorCommand.InsertText("\n", TextPosition(id, start)))
+            node is HeadingNode -> dispatch(EditorCommand.SplitBlock(
+                blockId = id,
+                offset = start,
+                newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
+                newBlockType = dev.methode.editor.core.BuiltInTypes.paragraph,
+            ))
+            node is ParagraphNode -> splitBlock(id, start)
+            node is TodoNode -> if (text.isEmpty()) {
+                dispatch(EditorCommand.SetBlockType(id, dev.methode.editor.core.BuiltInTypes.paragraph))
+            } else {
+                dispatch(EditorCommand.SplitBlock(
+                    blockId = id,
+                    offset = start,
+                    newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
+                    newBlockType = dev.methode.editor.core.BuiltInTypes.todo,
+                ))
+            }
+            node is QuoteNode -> dispatch(EditorCommand.SplitBlock(
+                blockId = id,
+                offset = start,
+                newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
+                newBlockType = dev.methode.editor.core.BuiltInTypes.paragraph,
+            ))
+            node is ToggleNode -> dispatch(EditorCommand.SplitBlock(
+                blockId = id,
+                offset = start,
+                newBlockId = NodeId("${id.value}-split-${snapshot.revision + 1}"),
+                newBlockType = dev.methode.editor.core.BuiltInTypes.paragraph,
+            ))
+            else -> null
+        }
+        if (result is DispatchResult.Applied) {
+            (result.change.snapshot.selection as? EditorSelection.Text)?.head?.let { requestFocus(it.parentId, it.offset) }
+        }
+        return true
+    }
+
     /** Closes this adapter subscription. An explicitly supplied session remains usable. */
     public fun dispose() {
         if (disposed) return
         disposed = true
+        blockInputJobs.values.forEach(Job::cancel)
+        blockInputJobs.clear()
         subscription?.close()
         subscription = null
         controller.dispose()
@@ -566,6 +729,36 @@ private fun localSelection(controller: EditorTextController, snapshot: EditorSna
     }
 }
 
+private fun blockInputChanged(before: RichTextDocument, after: RichTextDocument, id: NodeId): Boolean {
+    val wasTopLevel = before.blocks.any { it.id == id }
+    val isTopLevel = after.blocks.any { it.id == id }
+    if (wasTopLevel != isTopLevel) return true
+
+    val previous = findNode(before.root, id) as? BlockNode
+    val current = findNode(after.root, id) as? BlockNode
+    return when {
+        previous is HeadingNode && current is HeadingNode -> previous.level != current.level
+        else -> previous?.type != current?.type
+    }
+}
+
+private fun insertedNewlineOffset(old: String, next: String): Int? {
+    var prefix = 0
+    while (prefix < old.length && prefix < next.length && old[prefix] == next[prefix]) prefix++
+    var oldEnd = old.length
+    var nextEnd = next.length
+    while (oldEnd > prefix && nextEnd > prefix && old[oldEnd - 1] == next[nextEnd - 1]) {
+        oldEnd--
+        nextEnd--
+    }
+    return prefix.takeIf { next.substring(prefix, nextEnd) == "\n" }
+}
+
+private fun Int.mapAfterRemoved(removedOffset: Int): Int = when {
+    this <= removedOffset -> this
+    else -> this - 1
+}
+
 @Immutable
 public data class FocusRequest(
     public val id: NodeId,
@@ -576,7 +769,9 @@ public data class FocusRequest(
 /** Creates a stable adapter around an existing session. */
 @Composable
 public fun rememberMethodeEditorState(session: EditorSession): MethodeEditorState {
+    val recognitionScope = rememberCoroutineScope()
     val state = remember(session) { MethodeEditorState(session) }
+    state.attachRecognitionScope(recognitionScope)
     DisposableEffect(state) {
         onDispose(state::dispose)
     }
@@ -584,8 +779,16 @@ public fun rememberMethodeEditorState(session: EditorSession): MethodeEditorStat
 }
 
 @Composable
-private fun rememberMethodeEditorState(session: EditorSession, singleHost: Boolean): MethodeEditorState {
-    val state = remember(session, singleHost) { MethodeEditorState(session, singleHost) }
+private fun rememberMethodeEditorState(
+    session: EditorSession,
+    singleHost: Boolean,
+    sequentialBlocksOnly: Boolean = false,
+): MethodeEditorState {
+    val recognitionScope = rememberCoroutineScope()
+    val state = remember(session, singleHost, sequentialBlocksOnly) {
+        MethodeEditorState(session, singleHost, sequentialBlocksOnly)
+    }
+    state.attachRecognitionScope(recognitionScope)
     DisposableEffect(state) {
         onDispose(state::dispose)
     }
@@ -599,6 +802,7 @@ public fun rememberMethodeEditorState(
     capabilities: EditorCapabilities = EditorCapabilities(editable = true),
     selection: EditorSelection = EditorSelection.All,
 ): MethodeEditorState {
+    val recognitionScope = rememberCoroutineScope()
     val state = remember(initialDocument, capabilities, selection) {
         MethodeEditorState(
             EditorSession.create(
@@ -608,6 +812,7 @@ public fun rememberMethodeEditorState(
             ),
         )
     }
+    state.attachRecognitionScope(recognitionScope)
     DisposableEffect(state) {
         onDispose(state::dispose)
     }
@@ -636,13 +841,22 @@ public fun rememberMethodeBasicTextFieldState(
     return remember(editor, chips) { MethodeBasicTextFieldState(editor, chips) }
 }
 
-/** Creates the document surface used by the full rich-text editor. */
+/** Creates the document surface used by the full rich-text editor.
+ * New blocks are restricted to the top-level document order.
+ */
 @Composable
 public fun rememberMethodeTextFieldState(
     initialDocument: RichTextDocument,
     selection: EditorSelection = EditorSelection.All,
 ): MethodeTextFieldState {
-    val editor = rememberMethodeEditorState(initialDocument, selection = selection)
+    val session = remember(initialDocument, selection) {
+        EditorSession.create(initialDocument, selection = selection)
+    }
+    val editor = rememberMethodeEditorState(
+        session = session,
+        singleHost = false,
+        sequentialBlocksOnly = true,
+    )
     return remember(editor) { MethodeTextFieldState(editor) }
 }
 
@@ -693,7 +907,6 @@ public fun MethodeEditor(
         items(
             items = state.blockIds,
             key = { it.value },
-            contentType = { state.contentType(it).value },
         ) { id ->
             val block = state.blockState(id) ?: return@items
             RenderBlock(block, renderers, state, editable)
@@ -714,9 +927,21 @@ private fun RenderBlock(
         return
     }
     when (state.block) {
-        is ParagraphNode -> if (renderers.paragraph != null) renderers.paragraph.invoke(state) else RenderParagraph(state, editor, editable)
-        is HeadingNode -> if (renderers.heading != null) renderers.heading.invoke(state) else RenderHeading(state, editor, editable)
-        is CodeBlockNode -> if (renderers.codeBlock != null) renderers.codeBlock.invoke(state) else RenderCodeBlock(state, editor, editable)
+        is ParagraphNode -> renderers.paragraph?.let { it(state); return }
+        is HeadingNode -> renderers.heading?.let { it(state); return }
+        is CodeBlockNode -> renderers.codeBlock?.let { it(state); return }
+        is TodoNode -> renderers.todo?.let { it(state); return }
+        is ToggleNode -> renderers.toggle?.let { it(state); return }
+        is QuoteNode -> renderers.quote?.let { it(state); return }
+        is DividerNode -> renderers.divider?.let { it(state); return }
+        else -> Unit
+    }
+    when (state.block) {
+        is ParagraphNode, is HeadingNode, is CodeBlockNode -> RenderTextBlock(state, editor, editable)
+        is TodoNode -> RenderTodo(state, editor, editable)
+        is ToggleNode -> RenderToggle(state, editor, editable)
+        is QuoteNode -> RenderQuote(state, editor, editable)
+        is DividerNode -> RenderDivider(state)
         is BulletListNode -> if (renderers.bulletList != null) renderers.bulletList.invoke(state) else RenderBulletList(state, editor, editable)
         is OrderedListNode -> if (renderers.orderedList != null) renderers.orderedList.invoke(state) else RenderOrderedList(state, editor, editable)
         else -> (renderers.fallback ?: ::RenderFallback)(state)
@@ -724,41 +949,87 @@ private fun RenderBlock(
 }
 
 @Composable
-private fun RenderParagraph(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
-    val block = state.block as ParagraphNode
-    RenderInlineBlock(block, block.content, state, editor, editable, TextStyle.Default, "Paragraph")
-}
-
-@Composable
-private fun RenderHeading(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
-    val block = state.block as HeadingNode
-    RenderInlineBlock(
-        block,
-        block.content,
-        state,
-        editor,
-        editable,
-        when (block.level.coerceIn(1, 6)) {
-            1 -> TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold)
+private fun RenderTextBlock(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    val block = state.block
+    val content = block.inlineContent() ?: return
+    val (style, label) = when (block) {
+        is ParagraphNode -> TextStyle.Default to "Paragraph"
+        is HeadingNode -> when (block.level.coerceIn(1, 6)) {
+            1 -> TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold)
             2 -> TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold)
             3 -> TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            else -> TextStyle(fontSize = (18 - block.level).coerceAtLeast(14).sp, fontWeight = FontWeight.Bold)
-        },
-        "Heading ${block.level}",
-    )
+            4 -> TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            5 -> TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            else -> TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        } to "Heading ${block.level}"
+        is CodeBlockNode -> TextStyle(
+            fontFamily = FontFamily.Monospace,
+            background = MethodeEditorDefaults.codeBackgroundColor,
+        ) to "Code block"
+        is TodoNode -> TextStyle.Default to "Todo"
+        is ToggleNode -> TextStyle.Default to "Toggle"
+        is QuoteNode -> TextStyle(fontStyle = FontStyle.Italic) to "Quote"
+        else -> return
+    }
+    RenderInlineBlock(block, content, state, editor, editable, style, label)
 }
 
 @Composable
-private fun RenderCodeBlock(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
-    val block = state.block as CodeBlockNode
-    RenderInlineBlock(
-        block = block,
-        content = block.content,
-        state = state,
-        editor = editor,
-        editable = editable,
-        style = TextStyle(fontFamily = FontFamily.Monospace, background = MethodeEditorDefaults.codeBackgroundColor),
-        label = "Code block",
+private fun RenderTodo(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    val block = state.block as TodoNode
+    Row(modifier = Modifier.fillMaxWidth()) {
+        BasicText(
+            text = if (block.checked) "☑" else "☐",
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .clickable(enabled = editable) { editor.dispatch(EditorCommand.ToggleTodo(block.id)) }
+                .semantics { contentDescription = if (block.checked) "Checked todo" else "Unchecked todo" },
+        )
+        RenderInlineBlock(block, block.content, state, editor, editable, TextStyle.Default, "Todo")
+    }
+}
+
+@Composable
+private fun RenderToggle(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    val block = state.block as ToggleNode
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            BasicText(
+                text = if (block.expanded) "▾" else "▸",
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .clickable(enabled = editable) { editor.dispatch(EditorCommand.ToggleToggle(block.id)) }
+                    .semantics { contentDescription = if (block.expanded) "Collapse toggle" else "Expand toggle" },
+            )
+            RenderInlineBlock(block, block.content, state, editor, editable, TextStyle.Default, "Toggle")
+        }
+        if (block.expanded) {
+            Column(modifier = Modifier.padding(start = 20.dp)) {
+                block.children.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderQuote(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    val block = state.block as QuoteNode
+    Row(modifier = Modifier.fillMaxWidth().padding(start = 8.dp)) {
+        BasicText("│", modifier = Modifier.padding(end = 8.dp))
+        RenderInlineBlock(block, block.content, state, editor, editable, TextStyle(fontStyle = FontStyle.Italic), "Quote")
+    }
+}
+
+@Composable
+private fun RenderDivider(state: MethodeEditorBlockState) {
+    BasicText(
+        text = "────────",
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                contentDescription = "Divider"
+                selected = state.selection.isSelected
+            },
     )
 }
 
@@ -822,9 +1093,42 @@ private fun RenderNestedNode(node: RichTextNode, state: MethodeEditorBlockState,
             "List item heading",
         )
         is CodeBlockNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle(fontFamily = FontFamily.Monospace), "List item code")
+        is TodoNode -> RenderTodoNested(node, state, editor, editable)
+        is ToggleNode -> RenderToggleNested(node, state, editor, editable)
+        is QuoteNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle(fontStyle = FontStyle.Italic), "List item quote")
+        is DividerNode -> BasicText("────────", modifier = Modifier.fillMaxWidth())
         is BulletListNode -> RenderNestedList(node, state, editor, editable, ordered = false, start = 1)
         is OrderedListNode -> RenderNestedList(node, state, editor, editable, ordered = true, start = node.start)
         else -> Unit
+    }
+}
+
+@Composable
+private fun RenderTodoNested(node: TodoNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    Row {
+        BasicText(
+            if (node.checked) "☑" else "☐",
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .clickable(enabled = editable) { editor.dispatch(EditorCommand.ToggleTodo(node.id)) },
+        )
+        RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default, "Todo")
+    }
+}
+
+@Composable
+private fun RenderToggleNested(node: ToggleNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+    Column {
+        Row {
+            BasicText(
+                if (node.expanded) "▾" else "▸",
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .clickable(enabled = editable) { editor.dispatch(EditorCommand.ToggleToggle(node.id)) },
+            )
+            RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default, "Toggle")
+        }
+        if (node.expanded) node.children.forEach { RenderNestedNode(it, state, editor, editable) }
     }
 }
 
@@ -898,6 +1202,7 @@ private fun EditableTextBlock(
 ) {
     val requester = remember(state.id) { FocusRequester() }
     var compositionValue by remember(state.id) { mutableStateOf<TextFieldValue?>(null) }
+    var compositionRevision by remember(state.id) { mutableStateOf<Long?>(null) }
     val request = editor.focusRequest
     LaunchedEffect(state, request) {
         if (request?.id == state.id) {
@@ -907,13 +1212,21 @@ private fun EditableTextBlock(
         }
     }
     val canonicalValue = TextFieldValue(editableMarkedText(content), state.selection)
+    val value = compositionValue
+        ?.takeIf { compositionRevision == editor.snapshot.revision }
+        ?: canonicalValue
     BasicTextField(
         // Canonical document content is the value. The only local exception is an
         // active IME composition, which must remain visible until it commits.
-        value = compositionValue ?: canonicalValue,
+        value = value,
         onValueChange = { next ->
-            compositionValue = next.takeIf { it.composition != null }
-            editor.onTextFieldChange(state.id, next.text, next.selection, next.composition != null)
+            val composing = next.composition != null
+            compositionValue = next.takeIf { composing }
+            compositionRevision = if (composing) editor.snapshot.revision else null
+            if (editor.onTextFieldChange(state.id, next.text, next.selection, composing)) {
+                compositionValue = null
+                compositionRevision = null
+            }
         },
         textStyle = style,
         modifier = Modifier
@@ -1124,6 +1437,10 @@ private fun nodeText(node: RichTextNode): String = when (node) {
     is TextNode -> node.text
     is ChipNode -> node.label
     is CodeBlockNode -> node.content.joinToString("") { nodeText(it) }
+    is TodoNode -> node.content.joinToString("") { nodeText(it) }
+    is ToggleNode -> node.content.joinToString("") { nodeText(it) }
+    is QuoteNode -> node.content.joinToString("") { nodeText(it) }
+    is DividerNode -> ""
     is ParagraphNode -> node.content.joinToString("") { nodeText(it) }
     is HeadingNode -> node.content.joinToString("") { nodeText(it) }
     is BulletListNode -> node.items.joinToString("\n") { nodeText(it) }
@@ -1137,6 +1454,9 @@ private fun RichTextNode.inlineContent(): List<RichTextNode>? = when (this) {
     is ParagraphNode -> content
     is HeadingNode -> content
     is CodeBlockNode -> content
+    is TodoNode -> content
+    is ToggleNode -> content
+    is QuoteNode -> content
     else -> null
 }
 
@@ -1166,6 +1486,7 @@ private fun findNode(node: RichTextNode, id: NodeId): RichTextNode? {
         is BulletListNode -> node.items.firstNotNullOfOrNull { findNode(it, id) }
         is OrderedListNode -> node.items.firstNotNullOfOrNull { findNode(it, id) }
         is ListItemNode -> node.content.firstNotNullOfOrNull { findNode(it, id) }
+        is ToggleNode -> node.children.firstNotNullOfOrNull { findNode(it, id) }
         is CodeBlockNode -> node.content.firstNotNullOfOrNull { findNode(it, id) }
         else -> null
     }
@@ -1203,6 +1524,34 @@ private fun StringBuilder.appendNodeJson(node: RichTextNode) {
             append(",\"content\":[")
             node.content.forEachIndexed { index, child -> if (index > 0) append(','); appendNodeJson(child) }
             append("]}")
+        }
+        is TodoNode -> {
+            append("{\"type\":\"core:todo\",\"id\":")
+            appendJsonString(node.id.value)
+            append(",\"checked\":${node.checked},\"content\":[")
+            node.content.forEachIndexed { index, child -> if (index > 0) append(','); appendNodeJson(child) }
+            append("]}")
+        }
+        is ToggleNode -> {
+            append("{\"type\":\"core:toggle\",\"id\":")
+            appendJsonString(node.id.value)
+            append(",\"expanded\":${node.expanded},\"content\":[")
+            node.content.forEachIndexed { index, child -> if (index > 0) append(','); appendNodeJson(child) }
+            append("],\"children\":[")
+            node.children.forEachIndexed { index, child -> if (index > 0) append(','); appendNodeJson(child) }
+            append("]}")
+        }
+        is QuoteNode -> {
+            append("{\"type\":\"core:quote\",\"id\":")
+            appendJsonString(node.id.value)
+            append(",\"content\":[")
+            node.content.forEachIndexed { index, child -> if (index > 0) append(','); appendNodeJson(child) }
+            append("]}")
+        }
+        is DividerNode -> {
+            append("{\"type\":\"core:divider\",\"id\":")
+            appendJsonString(node.id.value)
+            append('}')
         }
         is ChipNode -> {
             append("{\"type\":\"core:chip\",\"id\":")

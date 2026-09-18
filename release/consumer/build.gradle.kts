@@ -17,10 +17,10 @@ kotlin {
         compileSdk = 37
         minSdk = 24
         withHostTestBuilder {}
-        compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
+        compilerOptions.jvmTarget.set(JvmTarget.JVM_25)
     }
     jvm {
-        compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
+        compilerOptions.jvmTarget.set(JvmTarget.JVM_25)
     }
     iosArm64()
     wasmJs { browser() }

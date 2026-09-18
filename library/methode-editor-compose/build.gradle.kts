@@ -16,14 +16,14 @@ kotlin {
         minSdk = 24
         withHostTestBuilder {}
         compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_17)
+            jvmTarget.set(JvmTarget.JVM_25)
         }
     }
 
     iosArm64()
     iosSimulatorArm64()
     jvm {
-        compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
+        compilerOptions.jvmTarget.set(JvmTarget.JVM_25)
     }
     wasmJs {
         browser()
@@ -32,12 +32,14 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":library:methode-editor-core"))
+            implementation(libs.kotlinx.coroutines.core)
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.ui)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }

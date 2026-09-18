@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class EditorTextControllerTest {
     @Test
@@ -63,6 +64,22 @@ class EditorTextControllerTest {
     }
 
     @Test
+    fun blockInputDelimiterCommitsEvenWhenImeKeepsCompositionActive() {
+        val id = NodeId("heading")
+        val controller = controller(document(id, ""), id)
+
+        assertNull(controller.applyTextChange(id, "#", EditorTextRange(1, 1), composing = true))
+        assertNull(controller.applyTextChange(id, "##", EditorTextRange(2, 2), composing = true))
+        assertNull(controller.applyTextChange(id, "###", EditorTextRange(3, 3), composing = true))
+        controller.applyTextChange(id, "### ", EditorTextRange(4, 4), composing = true)
+
+        val heading = controller.snapshot.document.blocks.single() as HeadingNode
+        assertEquals(3, heading.level)
+        assertEquals("", controller.host(id)?.text)
+        controller.dispose()
+    }
+
+    @Test
     fun realtimeLinkRulePreservesMarkedText() {
         val id = NodeId("p")
         val controller = controller(document(id, ""), id)
@@ -71,6 +88,145 @@ class EditorTextControllerTest {
 
         val content = (controller.snapshot.document.blocks.single() as ParagraphNode).content
         assertEquals(listOf(TextNode("site", listOf(Link("https://example.com")))), content)
+        controller.dispose()
+    }
+
+    @Test
+    fun blockInputRulesConvertHeadingsAndListsOnSpace() {
+        (1..3).forEach { level ->
+            val id = NodeId("heading-$level")
+            val controller = controller(document(id, ""), id)
+            val text = "#".repeat(level) + " "
+
+            controller.applyTextChange(id, text, EditorTextRange(text.length, text.length), composing = false)
+
+            val heading = controller.snapshot.document.blocks.single() as HeadingNode
+            assertEquals(level, heading.level)
+            assertEquals("", controller.host(id)?.text)
+            controller.dispose()
+        }
+
+        listOf("1. " to true, "* " to false).forEachIndexed { index, (text, ordered) ->
+            val id = NodeId("list-$index")
+            val controller = controller(document(id, ""), id)
+
+            controller.applyTextChange(id, text, EditorTextRange(text.length, text.length), composing = false)
+
+            val block = controller.snapshot.document.blocks.single()
+            assertEquals(if (ordered) OrderedListNode::class else BulletListNode::class, block::class)
+            assertEquals("", controller.host(id)?.text)
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun notionBlockRulesConvertEveryTextHostType() {
+        val cases = listOf(
+            Triple("[] item", TodoNode::class, "item"),
+            Triple("> item", ToggleNode::class, "item"),
+            Triple("\" item", QuoteNode::class, "item"),
+            Triple("```code", CodeBlockNode::class, "code"),
+        )
+        cases.forEachIndexed { index, (input, expected, expectedText) ->
+            val id = NodeId("notion-source-$index")
+            val controller = controller(document(id, ""), id)
+            controller.applyTextChange(id, input, EditorTextRange(input.length, input.length), composing = false)
+            assertEquals(expected, controller.snapshot.document.blocks.single()::class)
+            assertEquals(expectedText, controller.host(id)?.text)
+            controller.dispose()
+        }
+
+        val nestedId = NodeId("nested-input")
+        val list = BulletListNode(
+            NodeId("nested-list"),
+            listOf(ListItemNode(NodeId("nested-item"), listOf(ParagraphNode(nestedId)))),
+        )
+        val nestedController = controller(RichTextDocument(DocumentId("nested"), listOf(list)), nestedId)
+        nestedController.applyTextChange(nestedId, "### nested", EditorTextRange(10, 10), composing = false)
+        val nestedBlock = (nestedController.snapshot.document.blocks.single() as BulletListNode).items.single().content.single()
+        assertTrue(nestedBlock is HeadingNode && nestedBlock.level == 3)
+        nestedController.dispose()
+    }
+
+    @Test
+    fun dividerRuleRequiresExactMarkerAndRemovesItsTextHost() {
+        val id = NodeId("divider")
+        val controller = controller(document(id, ""), id)
+        controller.applyTextChange(id, "---", EditorTextRange(3, 3), composing = false)
+        assertTrue(controller.snapshot.document.blocks.single() is DividerNode)
+        assertTrue(controller.snapshot.document.textHosts().none { it.id == id })
+        controller.dispose()
+
+        val nonMatchId = NodeId("not-divider")
+        val nonMatch = controller(document(nonMatchId, ""), nonMatchId)
+        nonMatch.applyTextChange(nonMatchId, "---x", EditorTextRange(4, 4), composing = false)
+        assertTrue(nonMatch.snapshot.document.blocks.single() is ParagraphNode)
+        assertEquals("---x", nonMatch.host(nonMatchId)?.text)
+        nonMatch.dispose()
+    }
+
+    @Test
+    fun blockInputRemovesMarkerAndKeepsCaretRelativeToTheMarker() {
+        listOf(
+            "# Title" to 0,
+            "* item" to 0,
+            "1. item" to 0,
+        ).forEachIndexed { index, (input, expectedCaret) ->
+            val id = NodeId("marker-caret-$index")
+            val initialText = if (input.startsWith("#")) "Title" else "item"
+            val prefixLength = input.indexOf(' ') + 1
+            val controller = EditorTextController(
+                EditorSession.create(document(id, initialText), selection = caret(id, 0)),
+            )
+
+            controller.applyTextChange(
+                id,
+                input,
+                EditorTextRange(prefixLength, prefixLength),
+                composing = false,
+            )
+
+            assertEquals(input.substring(prefixLength), controller.host(id)?.text)
+            assertEquals(EditorTextRange(expectedCaret, expectedCaret), controller.host(id)?.selection)
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun blockInputConversionHasItsOwnUndoBoundary() {
+        val id = NodeId("heading")
+        val controller = controller(document(id, ""), id)
+
+        controller.applyTextChange(id, "# ", EditorTextRange(2, 2), composing = false)
+        assertTrue(controller.snapshot.document.blocks.single() is HeadingNode)
+
+        controller.dispatch(EditorCommand.Undo)
+        assertTrue(controller.snapshot.document.blocks.single() is ParagraphNode)
+        assertEquals("# ", controller.host(id)?.text)
+
+        controller.dispatch(EditorCommand.Undo)
+        assertEquals("", controller.host(id)?.text)
+        controller.dispose()
+    }
+
+    @Test
+    fun customBlockInputRuleUsesTheSameConversionPipeline() {
+        val id = NodeId("custom")
+        val customRule = EditorBlockInputRule { text, blockId ->
+            if (text.startsWith(":: ")) EditorBlockInputMatch(
+                prefix = ":: ",
+                command = EditorCommand.SetBlockType(blockId, BuiltInTypes.heading, headingLevel = 3),
+            ) else null
+        }
+        val controller = EditorTextController(
+            EditorSession.create(document(id, ""), selection = caret(id, 0)),
+            blockInputRules = defaultEditorBlockInputRules() + customRule,
+        )
+
+        controller.applyTextChange(id, ":: ", EditorTextRange(3, 3), composing = false)
+
+        val heading = controller.snapshot.document.blocks.single() as HeadingNode
+        assertEquals(3, heading.level)
         controller.dispose()
     }
 

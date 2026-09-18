@@ -129,6 +129,7 @@ public sealed interface EditorCommand {
         public val blockId: NodeId,
         public val offset: Int? = null,
         public val newBlockId: NodeId = NodeId("${blockId.value}-split"),
+        public val newBlockType: TypeId? = null,
     ) : EditorCommand {
         public constructor(position: TextPosition, newBlockId: NodeId = NodeId("${position.parentId.value}-split")) :
             this(position.parentId, position.offset, newBlockId)
@@ -158,6 +159,14 @@ public sealed interface EditorCommand {
 
     public data class LiftListItem(public val itemId: NodeId) : EditorCommand
 
+    public data class SplitListItem(
+        public val itemId: NodeId,
+        public val blockId: NodeId,
+        public val offset: Int? = null,
+        public val newItemId: NodeId = NodeId("${itemId.value}-split"),
+        public val newBlockId: NodeId = NodeId("${blockId.value}-split"),
+    ) : EditorCommand
+
     public data class ToggleMark(
         public val mark: Mark,
         public val selection: EditorSelection.Text? = null,
@@ -184,6 +193,21 @@ public sealed interface EditorCommand {
         public val headingLevel: Int = 1,
         public val language: String? = null,
     ) : EditorCommand
+
+    /** Applies marker removal and its structural conversion in one transaction. */
+    public data class ApplyBlockInputRule(
+        public val blockId: NodeId,
+        public val prefix: String,
+        public val conversion: EditorCommand,
+    ) : EditorCommand
+
+    public data class ToggleTodo(public val blockId: NodeId) : EditorCommand
+
+    public data class ToggleToggle(public val blockId: NodeId) : EditorCommand
+
+    public data class IndentBlock(public val blockId: NodeId) : EditorCommand
+
+    public data class OutdentBlock(public val blockId: NodeId) : EditorCommand
 
     public data class SetSelection(public val selection: EditorSelection) : EditorCommand
 
@@ -559,11 +583,17 @@ private fun applyCommand(snapshot: EditorSnapshot, command: EditorCommand): Appl
     is EditorCommand.DeleteBlock -> deleteBlock(snapshot, command)
     is EditorCommand.WrapList -> wrapList(snapshot, command)
     is EditorCommand.LiftListItem -> liftListItem(snapshot, command)
+    is EditorCommand.SplitListItem -> splitListItem(snapshot, command)
     is EditorCommand.ToggleMark -> markCommand(snapshot, command.mark, command.selection, remove = null)
     is EditorCommand.SetLink -> markCommand(snapshot, Link(command.href, command.title), command.selection, remove = false)
     is EditorCommand.RemoveLink -> markCommand(snapshot, Link("removed"), command.selection, remove = true)
     is EditorCommand.SetHeadingLevel -> setHeadingLevel(snapshot, command)
     is EditorCommand.SetBlockType -> setBlockType(snapshot, command)
+    is EditorCommand.ApplyBlockInputRule -> applyBlockInputRule(snapshot, command)
+    is EditorCommand.ToggleTodo -> toggleTodo(snapshot, command)
+    is EditorCommand.ToggleToggle -> toggleToggle(snapshot, command)
+    is EditorCommand.IndentBlock -> indentBlock(snapshot, command)
+    is EditorCommand.OutdentBlock -> outdentBlock(snapshot, command)
     is EditorCommand.Undo, is EditorCommand.Redo, is EditorCommand.SetSelection ->
         ApplyResult.Rejected(Diagnostic(DiagnosticCode.POLICY_REJECTED, "Command is handled by the session."))
 }
@@ -647,6 +677,7 @@ private fun deleteText(snapshot: EditorSnapshot, command: EditorCommand.DeleteTe
 private fun splitBlock(snapshot: EditorSnapshot, command: EditorCommand.SplitBlock): ApplyResult {
     val block = findNode(snapshot.document.root, command.blockId)
     val host = block as? ParagraphNode ?: block as? HeadingNode ?: block as? CodeBlockNode
+        ?: block as? TodoNode ?: block as? ToggleNode ?: block as? QuoteNode
         ?: return reject("Only editable text blocks can be split.", command.blockId)
     val offset = command.offset ?: (snapshot.selection as? EditorSelection.Text)?.let {
         if (it.anchor.parentId == command.blockId && it.anchor.sameLogicalPosition(it.head)) it.anchor.offset else null
@@ -661,17 +692,23 @@ private fun splitBlock(snapshot: EditorSnapshot, command: EditorCommand.SplitBlo
     ))
     if (findNode(snapshot.document.root, command.newBlockId) != null) return reject("New block ID already exists.", command.newBlockId)
     val (left, right) = splitInline(hostContent, offset)
-    val newBlock: BlockNode = when (host) {
-        is ParagraphNode -> ParagraphNode(command.newBlockId, right)
-        is HeadingNode -> HeadingNode(command.newBlockId, host.level, right)
-        is CodeBlockNode -> CodeBlockNode(command.newBlockId, right, host.language)
-        else -> error("unreachable")
+    val newBlock: BlockNode = when (command.newBlockType ?: host.type) {
+        BuiltInTypes.paragraph -> ParagraphNode(command.newBlockId, right)
+        BuiltInTypes.heading -> HeadingNode(command.newBlockId, (host as? HeadingNode)?.level ?: 1, right)
+        BuiltInTypes.codeBlock -> CodeBlockNode(command.newBlockId, right, (host as? CodeBlockNode)?.language)
+        BuiltInTypes.todo -> TodoNode(command.newBlockId, right)
+        BuiltInTypes.toggle -> ToggleNode(command.newBlockId, right)
+        BuiltInTypes.quote -> QuoteNode(command.newBlockId, right)
+        else -> return reject("Unsupported split destination block type.", command.newBlockId)
     }
     val document = insertAfter(snapshot.document, command.blockId, newBlock) { updated ->
         when (updated) {
             is ParagraphNode -> updated.copy(content = left)
             is HeadingNode -> updated.copy(content = left)
             is CodeBlockNode -> updated.copy(content = left)
+            is TodoNode -> updated.copy(content = left)
+            is ToggleNode -> updated.copy(content = left)
+            is QuoteNode -> updated.copy(content = left)
             else -> updated
         }
     } ?: return reject("Block is not in an editable container.", command.blockId)
@@ -718,7 +755,26 @@ private fun wrapList(snapshot: EditorSnapshot, command: EditorCommand.WrapList):
     if (command.blockIds.isEmpty()) return reject("A list needs at least one block.")
     val content = snapshot.document.root.content.toMutableList()
     val indices = command.blockIds.map { id -> content.indexOfFirst { (it as? IdentifiedNode)?.id == id } }
-    if (indices.any { it < 0 } || indices != (indices.minOrNull()!!..indices.maxOrNull()!!).toList()) return reject("List blocks must be adjacent.")
+    if (indices.any { it < 0 }) {
+        if (command.blockIds.size != 1) return reject("Nested list wrapping supports one block at a time.")
+        val block = findNode(snapshot.document.root, command.blockIds.single()) as? BlockNode
+            ?: return reject("Only blocks can be wrapped.")
+        val list = makeSingleItemList(snapshot, command, block)
+            ?: return reject("List ID or list item ID already exists.")
+        val document = replaceNode(snapshot.document, block.id, list)
+            ?: return reject("Block is not in a wrappable container.", block.id)
+        val host = firstTextHost(block)
+        val selection = snapshot.selection as? EditorSelection.Text
+            ?: host?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) }
+            ?: EditorSelection.Node(list.id)
+        return ApplyResult.Success(
+            document,
+            selection,
+            emptySet(),
+            setOf(block.id, list.id, command.itemIds.firstOrNull() ?: NodeId("${command.listId.value}-item-0")),
+        )
+    }
+    if (indices != (indices.minOrNull()!!..indices.maxOrNull()!!).toList()) return reject("List blocks must be adjacent.")
     if (findNode(snapshot.document.root, command.listId) != null) return reject("List ID already exists.", command.listId)
     val itemIds = if (command.itemIds.isEmpty()) command.blockIds.mapIndexed { index, id -> NodeId("${command.listId.value}-item-$index") } else command.itemIds
     if (itemIds.size != command.blockIds.size || itemIds.toSet().size != itemIds.size || itemIds.any { findNode(snapshot.document.root, it) != null }) return reject("List item IDs must be unique.")
@@ -729,11 +785,25 @@ private fun wrapList(snapshot: EditorSnapshot, command: EditorCommand.WrapList):
     repeat(indices.size) { content.removeAt(first) }
     content.add(first, list)
     val firstHost = firstTextHost(blocks.first())
-    val selection = firstHost?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) } ?: EditorSelection.Node(command.listId)
+    val selection = snapshot.selection as? EditorSelection.Text
+        ?: firstHost?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) }
+        ?: EditorSelection.Node(command.listId)
     return ApplyResult.Success(snapshot.document.copy(root = DocumentNode(content)), selection, emptySet(), command.blockIds.toSet() + command.listId + itemIds)
 }
 
-private fun liftListItem(snapshot: EditorSnapshot, command: EditorCommand.LiftListItem): ApplyResult {
+private fun makeSingleItemList(
+    snapshot: EditorSnapshot,
+    command: EditorCommand.WrapList,
+    block: BlockNode,
+): BlockNode? {
+    val itemId = command.itemIds.firstOrNull() ?: NodeId("${command.listId.value}-item-0")
+    if (findNode(snapshot.document.root, command.listId) != null) return null
+    if (findNode(snapshot.document.root, itemId) != null) return null
+    val item = ListItemNode(itemId, listOf(block))
+    return if (command.ordered) OrderedListNode(command.listId, listOf(item)) else BulletListNode(command.listId, listOf(item))
+}
+
+private fun splitListItem(snapshot: EditorSnapshot, command: EditorCommand.SplitListItem): ApplyResult {
     val listIndex = snapshot.document.root.content.indexOfFirst { node ->
         when (node) {
             is BulletListNode -> node.items.any { it.id == command.itemId }
@@ -746,21 +816,119 @@ private fun liftListItem(snapshot: EditorSnapshot, command: EditorCommand.LiftLi
     val items = when (list) {
         is BulletListNode -> list.items
         is OrderedListNode -> list.items
+        else -> return reject("List item was not found.", command.itemId)
+    }
+    val itemIndex = items.indexOfFirst { it.id == command.itemId }
+    val item = items.getOrNull(itemIndex) ?: return reject("List item was not found.", command.itemId)
+    if (item.content.size != 1) return reject("Only flat list items can be split.", command.itemId)
+    val host = item.content.single() as? BlockNode
+        ?: return reject("Only text list items can be split.", command.blockId)
+    if (host.id != command.blockId) return reject("List item text block was not found.", command.blockId)
+    if (findNode(snapshot.document.root, command.newItemId) != null) return reject("New list item ID already exists.", command.newItemId)
+    if (findNode(snapshot.document.root, command.newBlockId) != null) return reject("New block ID already exists.", command.newBlockId)
+
+    val offset = command.offset ?: (snapshot.selection as? EditorSelection.Text)?.let {
+        if (it.anchor.parentId == command.blockId && it.anchor.sameLogicalPosition(it.head)) it.anchor.offset else null
+    } ?: return reject("List item split requires a caret position.", command.blockId)
+    val hostContent = inlineContent(host) ?: return reject("Only text list items can be split.", command.blockId)
+    val text = inlineText(hostContent)
+    if (offset !in 0..text.length) return reject("Split offset is outside the list item.", command.blockId)
+    if (!isTextBoundary(text, offset)) return reject(Diagnostic(
+        DiagnosticCode.INVALID_TEXT_BOUNDARY,
+        "Split offset must not be inside a surrogate pair.",
+        nodeId = command.blockId,
+    ))
+
+    val (left, right) = splitInline(hostContent, offset)
+    val leftBlock = copyInlineBlock(host, left)
+    val rightBlock = copyInlineBlockWithId(host, command.newBlockId, right)
+    val updatedItems = items.toMutableList().apply {
+        set(itemIndex, item.copy(content = listOf(leftBlock)))
+        add(itemIndex + 1, ListItemNode(command.newItemId, listOf(rightBlock)))
+    }
+    val updatedList: BlockNode = when (list) {
+        is BulletListNode -> list.copy(items = updatedItems)
+        is OrderedListNode -> list.copy(items = updatedItems)
+        else -> error("unreachable")
+    }
+    val listId = (list as IdentifiedNode).id
+    val content = snapshot.document.root.content.toMutableList()
+    content[listIndex] = updatedList
+    val caret = TextPosition(command.newBlockId, 0)
+    return ApplyResult.Success(
+        snapshot.document.copy(root = DocumentNode(content)),
+        EditorSelection.Text(caret, caret),
+        emptySet(),
+        setOf(listId, command.itemId, command.blockId, command.newItemId, command.newBlockId),
+    )
+}
+
+private fun copyInlineBlockWithId(node: BlockNode, id: NodeId, content: List<RichTextNode>): BlockNode = when (node) {
+    is ParagraphNode -> ParagraphNode(id, content)
+    is HeadingNode -> HeadingNode(id, node.level, content)
+    is CodeBlockNode -> CodeBlockNode(id, content, node.language)
+    is TodoNode -> TodoNode(id, content)
+    is ToggleNode -> ToggleNode(id, content)
+    is QuoteNode -> QuoteNode(id, content)
+    else -> node
+}
+
+private fun liftListItem(snapshot: EditorSnapshot, command: EditorCommand.LiftListItem): ApplyResult {
+    val listIndex = snapshot.document.root.content.indexOfFirst { node ->
+        when (node) {
+            is BulletListNode -> node.items.any { it.id == command.itemId }
+            is OrderedListNode -> node.items.any { it.id == command.itemId }
+            else -> false
+        }
+    }
+    if (listIndex < 0) return reject("List item was not found.", command.itemId)
+    val list: BlockNode = snapshot.document.root.content[listIndex] as? BlockNode
+        ?: return reject("List was not found.", command.itemId)
+    val items = when (list) {
+        is BulletListNode -> list.items
+        is OrderedListNode -> list.items
         else -> emptyList()
     }
-    val item = items.first { it.id == command.itemId }
-    val remaining = items.filterNot { it.id == command.itemId }
-    val content = snapshot.document.root.content.toMutableList()
-    if (remaining.isEmpty()) content.removeAt(listIndex) else content[listIndex] = when (list) {
-        is BulletListNode -> list.copy(items = remaining)
-        is OrderedListNode -> list.copy(items = remaining)
-        else -> list
+    val itemIndex = items.indexOfFirst { it.id == command.itemId }
+    val item = items[itemIndex]
+    if (item.content.size != 1 || item.content.single() !is ParagraphNode) {
+        return reject("Only flat paragraph list items can leave a list.", command.itemId)
     }
-    content.addAll(listIndex, item.content)
+    val before = items.take(itemIndex)
+    val after = items.drop(itemIndex + 1)
+    val listId = (list as IdentifiedNode).id
+    val suffixId = NodeId("${listId.value}-tail-${snapshot.revision + 1}")
+    if (before.isNotEmpty() && after.isNotEmpty() && findNode(snapshot.document.root, suffixId) != null) {
+        return reject("List tail ID already exists.", suffixId)
+    }
+    fun makeList(id: NodeId, listItems: List<ListItemNode>, start: Int): BlockNode = when (list) {
+        is BulletListNode -> BulletListNode(id, listItems)
+        is OrderedListNode -> OrderedListNode(id, listItems, start)
+        else -> error("unreachable")
+    }
+    val content = snapshot.document.root.content.toMutableList()
+    content.removeAt(listIndex)
+    if (before.isNotEmpty()) content.add(listIndex, makeList(listId, before, list.startValue()))
+    content.addAll(listIndex + if (before.isNotEmpty()) 1 else 0, item.content)
+    if (after.isNotEmpty()) {
+        val suffixListId = if (before.isEmpty()) listId else suffixId
+        val suffixStart = list.startValue() + itemIndex + 1
+        content.add(listIndex + if (before.isNotEmpty()) 2 else 1, makeList(suffixListId, after, suffixStart))
+    }
     val host = item.content.asSequence().mapNotNull(::firstTextHost).firstOrNull()
     val selection = host?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) } ?: EditorSelection.Node(item.id)
-    return ApplyResult.Success(snapshot.document.copy(root = DocumentNode(content)), selection, emptySet(), setOf(command.itemId, (list as IdentifiedNode).id) + item.content.mapNotNull { (it as? IdentifiedNode)?.id })
+    val changedNodeIds = setOf(command.itemId, listId) +
+        (if (before.isNotEmpty() && after.isNotEmpty()) setOf(suffixId) else emptySet()) +
+        item.content.mapNotNull { (it as? IdentifiedNode)?.id }
+    return ApplyResult.Success(
+        snapshot.document.copy(root = DocumentNode(content)),
+        selection,
+        emptySet(),
+        changedNodeIds,
+    )
 }
+
+private fun RichTextNode.startValue(): Int = (this as? OrderedListNode)?.start ?: 1
 
 private fun markCommand(
     snapshot: EditorSnapshot,
@@ -803,25 +971,293 @@ private fun setHeadingLevel(snapshot: EditorSnapshot, command: EditorCommand.Set
 }
 
 private fun setBlockType(snapshot: EditorSnapshot, command: EditorCommand.SetBlockType): ApplyResult {
-    val current = topLevelBlock(snapshot.document, command.blockId)
+    val current = findNode(snapshot.document.root, command.blockId) as? BlockNode
         ?: return reject("Block was not found.", command.blockId)
-    val content = inlineContent(current) ?: return reject("Block does not contain editable text.", command.blockId)
+    val content = inlineContent(current)
     val replacement: BlockNode = when (command.type) {
-        BuiltInTypes.paragraph -> ParagraphNode(current.id, content)
-        BuiltInTypes.heading -> HeadingNode(current.id, command.headingLevel.coerceIn(1, 6), content)
-        BuiltInTypes.codeBlock -> CodeBlockNode(current.id, content, command.language)
+        BuiltInTypes.paragraph -> ParagraphNode(current.id, content ?: return reject("Block does not contain editable text.", command.blockId))
+        BuiltInTypes.heading -> HeadingNode(current.id, command.headingLevel.coerceIn(1, 6), content ?: return reject("Block does not contain editable text.", command.blockId))
+        BuiltInTypes.codeBlock -> CodeBlockNode(current.id, content ?: return reject("Block does not contain editable text.", command.blockId), command.language)
+        BuiltInTypes.todo -> TodoNode(
+            current.id,
+            content ?: return reject("Block does not contain editable text.", command.blockId),
+            checked = (current as? TodoNode)?.checked ?: false,
+        )
+        BuiltInTypes.toggle -> ToggleNode(
+            current.id,
+            content ?: return reject("Block does not contain editable text.", command.blockId),
+            children = (current as? ToggleNode)?.children.orEmpty(),
+            expanded = (current as? ToggleNode)?.expanded ?: true,
+        )
+        BuiltInTypes.quote -> QuoteNode(current.id, content ?: return reject("Block does not contain editable text.", command.blockId))
+        BuiltInTypes.divider -> {
+            if (content?.let(::inlineText).orEmpty().isNotEmpty()) return reject("Divider conversion requires an empty block.", command.blockId)
+            DividerNode(current.id)
+        }
         else -> return reject("Unsupported built-in block type '${command.type}'.", command.blockId)
     }
     if (replacement.type == current.type && replacement == current) return ApplyResult.Success(snapshot.document, snapshot.selection, snapshot.activeMarks)
-    val root = snapshot.document.root.content.map { node ->
-        if ((node as? IdentifiedNode)?.id == current.id) replacement else node
-    }
+    val document = replaceNode(snapshot.document, current.id, replacement)
+        ?: return reject("Block is not in an editable container.", command.blockId)
     return ApplyResult.Success(
-        snapshot.document.copy(root = DocumentNode(root)),
+        document,
         snapshot.selection,
         snapshot.activeMarks,
         setOf(command.blockId),
     )
+}
+
+private fun applyBlockInputRule(snapshot: EditorSnapshot, command: EditorCommand.ApplyBlockInputRule): ApplyResult {
+    if (command.prefix.isEmpty()) return reject("Input rule prefix must not be empty.", command.blockId)
+    val host = snapshot.document.textHosts().firstOrNull { it.id == command.blockId }
+        ?: return reject("Input rule host was not found.", command.blockId)
+    if (!host.text.startsWith(command.prefix)) return reject("Input rule prefix is no longer present.", command.blockId)
+    val removed = replaceText(
+        snapshot,
+        EditorCommand.ReplaceText("", TextPosition(command.blockId, 0), TextPosition(command.blockId, command.prefix.length)),
+    )
+    if (removed is ApplyResult.Rejected) return removed
+    val afterRemoval = EditorSnapshot(
+        removed.document,
+        snapshot.selection.removeTextPrefix(command.blockId, command.prefix.length),
+        removed.activeMarks,
+        snapshot.revision,
+    )
+    val converted = applyCommand(afterRemoval, command.conversion)
+    if (converted is ApplyResult.Rejected) return converted
+    return ApplyResult.Success(
+        converted.document,
+        converted.selection,
+        converted.activeMarks,
+        converted.changedNodeIds + removed.changedNodeIds,
+    )
+}
+
+private fun toggleTodo(snapshot: EditorSnapshot, command: EditorCommand.ToggleTodo): ApplyResult {
+    val node = findNode(snapshot.document.root, command.blockId) as? TodoNode
+        ?: return reject("Todo block was not found.", command.blockId)
+    val document = replaceNode(snapshot.document, node.id, node.copy(checked = !node.checked))
+        ?: return reject("Todo block is not editable.", command.blockId)
+    return ApplyResult.Success(document, snapshot.selection, snapshot.activeMarks, setOf(node.id))
+}
+
+private fun toggleToggle(snapshot: EditorSnapshot, command: EditorCommand.ToggleToggle): ApplyResult {
+    val node = findNode(snapshot.document.root, command.blockId) as? ToggleNode
+        ?: return reject("Toggle block was not found.", command.blockId)
+    val document = replaceNode(snapshot.document, node.id, node.copy(expanded = !node.expanded))
+        ?: return reject("Toggle block is not editable.", command.blockId)
+    return ApplyResult.Success(document, snapshot.selection, snapshot.activeMarks, setOf(node.id))
+}
+
+private fun indentBlock(snapshot: EditorSnapshot, command: EditorCommand.IndentBlock): ApplyResult =
+    indentOrOutdent(snapshot, command.blockId, indent = true)
+
+private fun outdentBlock(snapshot: EditorSnapshot, command: EditorCommand.OutdentBlock): ApplyResult =
+    indentOrOutdent(snapshot, command.blockId, indent = false)
+
+private fun indentOrOutdent(snapshot: EditorSnapshot, blockId: NodeId, indent: Boolean): ApplyResult {
+    val context = findListContext(snapshot.document.root, blockId)
+        ?: return reject("Block is not inside a list item.", blockId)
+    val source = findNode(snapshot.document.root, context.listId) as? BlockNode
+        ?: return reject("List was not found.", blockId)
+    val sourceItems = when (source) {
+        is BulletListNode -> source.items
+        is OrderedListNode -> source.items
+        else -> return reject("Unsupported list.", blockId)
+    }
+    val item = sourceItems.getOrNull(context.itemIndex)
+        ?: return reject("List item was not found.", blockId)
+
+    if (indent) {
+        if (context.itemIndex == 0) return reject("Block cannot be indented here.", blockId)
+        val previous = sourceItems[context.itemIndex - 1]
+        val nestedId = NodeId("${previous.id.value}-nested-${snapshot.revision + 1}")
+        val nested = appendNestedList(previous, source, item, nestedId)
+        val updatedItems = sourceItems.toMutableList()
+        updatedItems[context.itemIndex - 1] = nested
+        updatedItems.removeAt(context.itemIndex)
+        val document = rewriteList(snapshot.document, context.listId, updatedItems)
+            ?: return reject("List could not be updated.", blockId)
+        return ApplyResult.Success(
+            document,
+            snapshot.selection,
+            snapshot.activeMarks,
+            setOf(blockId, context.listId, previous.id, item.id),
+        )
+    }
+
+    val parentListId = context.parentListId
+        ?: return reject("Outdent is only available for nested list items.", blockId)
+    val parentItemId = context.parentItemId
+        ?: return reject("Outdent is only available for nested list items.", blockId)
+    val document = outdentListItem(snapshot.document, context, parentListId, parentItemId, item)
+        ?: return reject("List item could not be outdented.", blockId)
+    return ApplyResult.Success(
+        document,
+        snapshot.selection,
+        snapshot.activeMarks,
+        setOf(blockId, context.listId, parentListId, parentItemId, item.id),
+    )
+}
+
+private data class ListContext(
+    val listId: NodeId,
+    val itemId: NodeId,
+    val itemIndex: Int,
+    val parentListId: NodeId?,
+    val parentItemId: NodeId?,
+)
+
+private fun findListContext(root: DocumentNode, blockId: NodeId): ListContext? {
+    lateinit var search: (RichTextNode, NodeId?, NodeId?) -> ListContext?
+    fun searchList(list: BlockNode, parentListId: NodeId?, parentItemId: NodeId?): ListContext? {
+        val items = when (list) {
+            is BulletListNode -> list.items
+            is OrderedListNode -> list.items
+            else -> return null
+        }
+        items.forEachIndexed { index, item ->
+            item.content.firstNotNullOfOrNull { search(it, list.id, item.id) }?.let { return it }
+            if (findNode(item, blockId) != null) return ListContext(list.id, item.id, index, parentListId, parentItemId)
+        }
+        return null
+    }
+
+    search = { node, parentListId, parentItemId ->
+        when (node) {
+            is BulletListNode -> searchList(node, parentListId, parentItemId)
+            is OrderedListNode -> searchList(node, parentListId, parentItemId)
+            is ListItemNode -> node.content.firstNotNullOfOrNull { search(it, parentListId, node.id) }
+            is ToggleNode -> node.children.firstNotNullOfOrNull { search(it, parentListId, parentItemId) }
+            is DocumentNode -> node.content.firstNotNullOfOrNull { search(it, null, null) }
+            else -> null
+        }
+    }
+    return search(root, null, null)
+}
+
+private fun appendNestedList(
+    previous: ListItemNode,
+    source: BlockNode,
+    item: ListItemNode,
+    nestedId: NodeId,
+): ListItemNode {
+    val existingIndex = previous.content.indexOfLast { child ->
+        when {
+            source is BulletListNode -> child is BulletListNode
+            source is OrderedListNode -> child is OrderedListNode
+            else -> false
+        }
+    }
+    val content = previous.content.toMutableList()
+    if (existingIndex >= 0) {
+        val existing = content[existingIndex]
+        content[existingIndex] = when {
+            existing is BulletListNode -> existing.copy(items = existing.items + item)
+            existing is OrderedListNode -> existing.copy(items = existing.items + item)
+            else -> existing
+        }
+    } else {
+        content += when (source) {
+            is BulletListNode -> BulletListNode(nestedId, listOf(item))
+            is OrderedListNode -> OrderedListNode(nestedId, listOf(item), start = source.start)
+            else -> error("Unsupported list")
+        }
+    }
+    return previous.copy(content = content)
+}
+
+private fun rewriteList(document: RichTextDocument, listId: NodeId, items: List<ListItemNode>): RichTextDocument? {
+    fun rewrite(node: RichTextNode): RichTextNode = when (node) {
+        is DocumentNode -> node.copy(content = node.content.map { rewrite(it) })
+        is BulletListNode -> if (node.id == listId) node.copy(items = items) else node.copy(items = node.items.map { rewrite(it) as ListItemNode })
+        is OrderedListNode -> if (node.id == listId) node.copy(items = items) else node.copy(items = node.items.map { rewrite(it) as ListItemNode })
+        is ListItemNode -> node.copy(content = node.content.map(::rewrite))
+        is ToggleNode -> node.copy(children = node.children.map(::rewrite))
+        else -> node
+    }
+    val result = rewrite(document.root) as DocumentNode
+    val updated = document.copy(root = result)
+    return updated.takeIf { findNode(it.root, listId) != null }
+}
+
+private fun outdentListItem(
+    document: RichTextDocument,
+    context: ListContext,
+    parentListId: NodeId,
+    parentItemId: NodeId,
+    item: ListItemNode,
+): RichTextDocument? {
+    lateinit var rewrite: (RichTextNode) -> RichTextNode
+    fun rewriteChild(node: RichTextNode): List<RichTextNode> = when (node) {
+        is BulletListNode -> if (node.id == context.listId) {
+            val remaining = node.items.filterNot { it.id == item.id }
+            if (remaining.isEmpty()) emptyList() else listOf(node.copy(items = remaining))
+        } else listOf(rewrite(node))
+        is OrderedListNode -> if (node.id == context.listId) {
+            val remaining = node.items.filterNot { it.id == item.id }
+            if (remaining.isEmpty()) emptyList() else listOf(node.copy(items = remaining))
+        } else listOf(rewrite(node))
+        else -> listOf(rewrite(node))
+    }
+
+    rewrite = { node -> when (node) {
+        is DocumentNode -> node.copy(content = node.content.map { rewrite(it) })
+        is BulletListNode -> {
+            val rewritten = node.items.map { rewrite(it) as ListItemNode }.toMutableList()
+            if (node.id == parentListId) {
+                val parentIndex = rewritten.indexOfFirst { it.id == parentItemId }
+                if (parentIndex >= 0) rewritten.add(parentIndex + 1, item)
+            }
+            node.copy(items = rewritten)
+        }
+        is OrderedListNode -> {
+            val rewritten = node.items.map { rewrite(it) as ListItemNode }.toMutableList()
+            if (node.id == parentListId) {
+                val parentIndex = rewritten.indexOfFirst { it.id == parentItemId }
+                if (parentIndex >= 0) rewritten.add(parentIndex + 1, item)
+            }
+            node.copy(items = rewritten)
+        }
+        is ListItemNode -> node.copy(content = node.content.flatMap(::rewriteChild))
+        is ToggleNode -> node.copy(children = node.children.flatMap(::rewriteChild))
+        else -> node
+    } }
+
+    val result = rewrite(document.root) as DocumentNode
+    val updated = document.copy(root = result)
+    return updated.takeIf {
+        findNode(it.root, parentItemId) != null && findNode(it.root, item.id) != null
+    }
+}
+
+private fun replaceNode(document: RichTextDocument, id: NodeId, replacement: RichTextNode): RichTextDocument? {
+    fun rewrite(nodes: List<RichTextNode>): Pair<List<RichTextNode>, Boolean> {
+        nodes.forEachIndexed { index, node ->
+            if ((node as? IdentifiedNode)?.id == id) {
+                val result = nodes.toMutableList()
+                result[index] = replacement
+                return result to true
+            }
+        }
+        nodes.forEachIndexed { index, node ->
+            val nested: RichTextNode? = when (node) {
+                is BulletListNode -> rewrite(node.items).let { (items, changed) -> if (changed) node.copy(items = items.map { it as ListItemNode }) else null }
+                is OrderedListNode -> rewrite(node.items).let { (items, changed) -> if (changed) node.copy(items = items.map { it as ListItemNode }) else null }
+                is ListItemNode -> rewrite(node.content).let { (content, changed) -> if (changed) node.copy(content = content) else null }
+                is ToggleNode -> rewrite(node.children).let { (children, changed) -> if (changed) node.copy(children = children) else null }
+                else -> null
+            }
+            if (nested != null) {
+                val result = nodes.toMutableList()
+                result[index] = nested
+                return result to true
+            }
+        }
+        return nodes to false
+    }
+    val (content, changed) = rewrite(document.root.content)
+    return document.takeIf { changed }?.copy(root = DocumentNode(content))
 }
 
 private data class TextRange(val start: TextPosition, val end: TextPosition, val hosts: List<TextHost>) {
@@ -851,8 +1287,9 @@ private fun resolveRange(document: RichTextDocument, selection: EditorSelection.
 
 private fun replaceRange(document: RichTextDocument, range: TextRange, replacement: String, marks: List<Mark>): RichTextDocument {
     if (range.start.parentId == range.end.parentId) {
-        val index = document.root.content.indexOfFirst { (it as? IdentifiedNode)?.id == range.start.parentId }
-        val block = document.root.content.getOrNull(index) as? BlockNode
+        val directIndex = document.root.content.indexOfFirst { (it as? IdentifiedNode)?.id == range.start.parentId }
+        val block = (document.root.content.getOrNull(directIndex) as? BlockNode)
+            ?: findNode(document.root, range.start.parentId) as? BlockNode
         val content = block?.let(::inlineContent)
         if (block != null && content != null) {
             val (from, to) = range.localBounds(block.id) ?: return document
@@ -864,9 +1301,13 @@ private fun replaceRange(document: RichTextDocument, range: TextRange, replaceme
                 }
             }
             if (nextContent != content) {
-                val nextRoot = document.root.content.toMutableList()
-                nextRoot[index] = copyInlineBlock(block, nextContent)
-                return document.copy(root = DocumentNode(nextRoot))
+                val replacement = copyInlineBlock(block, nextContent)
+                if (directIndex >= 0) {
+                    val root = document.root.content.toMutableList()
+                    root[directIndex] = replacement
+                    return document.copy(root = DocumentNode(root))
+                }
+                return replaceNode(document, block.id, replacement) ?: document
             }
             return document
         }
@@ -908,6 +1349,9 @@ private fun mapTextHosts(document: RichTextDocument, update: (TextHost) -> TextH
             is ParagraphNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             is HeadingNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             is CodeBlockNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
+            is TodoNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
+            is ToggleNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
+            is QuoteNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             else -> node
         }
     } as DocumentNode)
@@ -918,6 +1362,10 @@ private fun mapNode(node: RichTextNode, transform: (RichTextNode) -> RichTextNod
         is ParagraphNode -> node
         is HeadingNode -> node
         is CodeBlockNode -> node
+        is TodoNode -> node
+        is ToggleNode -> node.copy(children = node.children.map { mapNode(it, transform) })
+        is QuoteNode -> node
+        is DividerNode -> node
         is BulletListNode -> node.copy(items = node.items.map { mapNode(it, transform) as ListItemNode })
         is OrderedListNode -> node.copy(items = node.items.map { mapNode(it, transform) as ListItemNode })
         is ListItemNode -> node.copy(content = node.content.map { mapNode(it, transform) })
@@ -942,7 +1390,8 @@ private fun insertAfter(
                 return result + content.drop(result.size - 1)
             }
             val nested = when (node) {
-                is ListItemNode -> rewrite(node.content)?.let { node.copy(content = it) }
+            is ListItemNode -> rewrite(node.content)?.let { node.copy(content = it) }
+            is ToggleNode -> rewrite(node.children)?.let { node.copy(children = it) }
                 is BulletListNode -> node.items.mapNotNull { item ->
                     rewrite(item.content)?.let { item.copy(content = it) }
                 }.firstOrNull()?.let { updated ->
@@ -968,6 +1417,9 @@ private fun inlineContent(node: BlockNode): List<RichTextNode>? = when (node) {
     is ParagraphNode -> node.content
     is HeadingNode -> node.content
     is CodeBlockNode -> node.content
+    is TodoNode -> node.content
+    is ToggleNode -> node.content
+    is QuoteNode -> node.content
     else -> null
 }
 
@@ -975,6 +1427,9 @@ private fun copyInlineBlock(node: BlockNode, content: List<RichTextNode>): Block
     is ParagraphNode -> node.copy(content = content)
     is HeadingNode -> node.copy(content = content)
     is CodeBlockNode -> node.copy(content = content)
+    is TodoNode -> node.copy(content = content)
+    is ToggleNode -> node.copy(content = content)
+    is QuoteNode -> node.copy(content = content)
     else -> node
 }
 
@@ -990,6 +1445,7 @@ private fun adjacentTextBlockId(document: RichTextDocument, id: NodeId): NodeId?
                 is ListItemNode -> find(node.content)
                 is BulletListNode -> node.items.firstNotNullOfOrNull { find(it.content) }
                 is OrderedListNode -> node.items.firstNotNullOfOrNull { find(it.content) }
+                is ToggleNode -> find(node.children)
                 else -> null
             }
             if (nested != null) return nested
@@ -1069,6 +1525,7 @@ private fun findNode(node: RichTextNode, id: NodeId): RichTextNode? {
         is BulletListNode -> node.items.firstNotNullOfOrNull { findNode(it, id) }
         is OrderedListNode -> node.items.firstNotNullOfOrNull { findNode(it, id) }
         is ListItemNode -> node.content.firstNotNullOfOrNull { findNode(it, id) }
+        is ToggleNode -> node.children.firstNotNullOfOrNull { findNode(it, id) }
         else -> null
     }
 }
@@ -1077,6 +1534,10 @@ private fun firstTextHost(node: RichTextNode): IdentifiedNode? = when (node) {
     is ParagraphNode -> node
     is HeadingNode -> node
     is CodeBlockNode -> node
+    is TodoNode -> node
+    is ToggleNode -> node.children.firstNotNullOfOrNull(::firstTextHost) ?: node
+    is QuoteNode -> node
+    is DividerNode -> null
     is ListItemNode -> node.content.firstNotNullOfOrNull(::firstTextHost)
     else -> null
 }
@@ -1086,6 +1547,17 @@ private fun inlineLength(node: RichTextNode): Int = when (node) {
     is ChipNode -> 1
     else -> 0
 }
+
+private fun EditorSelection.removeTextPrefix(id: NodeId, length: Int): EditorSelection = when (this) {
+    is EditorSelection.Text -> copy(
+        anchor = anchor.removeTextPrefix(id, length),
+        head = head.removeTextPrefix(id, length),
+    )
+    else -> this
+}
+
+private fun TextPosition.removeTextPrefix(id: NodeId, length: Int): TextPosition =
+    if (parentId == id) copy(offset = (offset - length).coerceAtLeast(0)) else this
 
 private fun splitInline(content: List<RichTextNode>, offset: Int): Pair<List<RichTextNode>, List<RichTextNode>> {
     var cursor = 0
@@ -1113,7 +1585,20 @@ private fun splitInline(content: List<RichTextNode>, offset: Int): Pair<List<Ric
 
 private fun insertInline(content: List<RichTextNode>, offset: Int, text: String, marks: List<Mark>): List<RichTextNode> {
     val (left, right) = splitInline(content, offset)
-    return left + TextNode(text, marks) + right
+    return mergeAdjacentTextNodes(left + TextNode(text, marks) + right)
+}
+
+private fun mergeAdjacentTextNodes(content: List<RichTextNode>): List<RichTextNode> {
+    val result = mutableListOf<RichTextNode>()
+    content.forEach { node ->
+        val previous = result.lastOrNull()
+        if (previous is TextNode && node is TextNode && previous.marks == node.marks) {
+            result[result.lastIndex] = previous.copy(text = previous.text + node.text)
+        } else {
+            result += node
+        }
+    }
+    return result
 }
 
 private fun insertInlineNodes(content: List<RichTextNode>, offset: Int, nodes: List<RichTextNode>): List<RichTextNode> {
@@ -1364,6 +1849,7 @@ private fun identifiedNodes(node: RichTextNode): List<IdentifiedNode> = buildLis
         is BulletListNode -> node.items.forEach { addAll(identifiedNodes(it)) }
         is OrderedListNode -> node.items.forEach { addAll(identifiedNodes(it)) }
         is ListItemNode -> node.content.forEach { addAll(identifiedNodes(it)) }
+        is ToggleNode -> node.children.forEach { addAll(identifiedNodes(it)) }
         else -> Unit
     }
 }
