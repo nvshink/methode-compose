@@ -76,6 +76,7 @@ import dev.methode.editor.core.ChipNode
 import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.DocumentId
 import dev.methode.editor.core.DocumentNode
+import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.EditorCommand
 import dev.methode.editor.core.EditorSelection
 import dev.methode.editor.core.HeadingNode
@@ -93,6 +94,7 @@ import dev.methode.editor.core.TableNode
 import dev.methode.editor.core.TableRow
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
+import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.textHosts
@@ -108,9 +110,13 @@ private enum class NewBlockType(val title: String) {
     PARAGRAPH("Paragraph"),
     HEADING("Heading"),
     CODE("Code block"),
+    TODO("Todo"),
+    TOGGLE("Toggle"),
     BULLET_LIST("Bullet list"),
     ORDERED_LIST("Numbered list"),
-    TOGGLE("Toggle"),
+    QUOTE("Quote"),
+    TABLE("Table"),
+    DIVIDER("Divider"),
 }
 
 private enum class DisplayMode(val title: String) {
@@ -423,9 +429,13 @@ private fun newBlock(type: NewBlockType, revision: Long): BlockNode {
         NewBlockType.PARAGRAPH -> ParagraphNode(id, text)
         NewBlockType.HEADING -> HeadingNode(id, 2, text)
         NewBlockType.CODE -> CodeBlockNode(id, listOf(TextNode("// new code block")), "kotlin")
+        NewBlockType.TODO -> TodoNode(id, text)
+        NewBlockType.TOGGLE -> ToggleNode(id, text)
         NewBlockType.BULLET_LIST -> BulletListNode(id, listOf(ListItemNode(NodeId("${id.value}-item"), listOf(ParagraphNode(NodeId("${id.value}-text"), text)))))
         NewBlockType.ORDERED_LIST -> OrderedListNode(id, listOf(ListItemNode(NodeId("${id.value}-item"), listOf(ParagraphNode(NodeId("${id.value}-text"), text)))))
-        NewBlockType.TOGGLE -> ToggleNode(id, text)
+        NewBlockType.QUOTE -> QuoteNode(id, listOf(ParagraphNode(NodeId("${id.value}-paragraph"), text)))
+        NewBlockType.TABLE -> TableNode(id, listOf(TableRow(listOf(TableCell(listOf(ParagraphNode(NodeId("${id.value}-cell"), text)))))))
+        NewBlockType.DIVIDER -> DividerNode(id)
     }
 }
 

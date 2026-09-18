@@ -93,7 +93,7 @@ class EditorTextControllerTest {
 
     @Test
     fun blockInputRulesConvertHeadingsAndListsOnSpace() {
-        (1..3).forEach { level ->
+        (1..6).forEach { level ->
             val id = NodeId("heading-$level")
             val controller = controller(document(id, ""), id)
             val text = "#".repeat(level) + " "

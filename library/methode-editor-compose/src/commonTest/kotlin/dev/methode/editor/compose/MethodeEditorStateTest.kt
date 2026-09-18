@@ -246,7 +246,7 @@ class MethodeEditorStateTest {
 
     @Test
     fun realtimeHeadingRulesSupportNotionLevelsAndKeepTheCommittedCaret() {
-        (1..3).forEach { level ->
+        (1..6).forEach { level ->
             val headingId = NodeId("heading-$level")
             val headingState = MethodeEditorState(
                 EditorSession.create(
@@ -289,7 +289,7 @@ class MethodeEditorStateTest {
 
     @Test
     fun invalidMarkdownHeadingPrefixesRemainParagraphText() {
-        listOf("#Title", "#### Title", "####### Title").forEachIndexed { index, text ->
+        listOf("#Title", "####### Title").forEachIndexed { index, text ->
             val paragraphId = NodeId("paragraph-$index")
             val state = MethodeEditorState(
                 EditorSession.create(

@@ -34,7 +34,7 @@ public fun defaultEditorBlockInputRules(): List<EditorBlockInputRule> = listOf(
             command = EditorCommand.SetBlockType(blockId, BuiltInTypes.codeBlock),
         )
     },
-) + (3 downTo 1).map { level ->
+) + (6 downTo 1).map { level ->
     markerRule("#".repeat(level)) { blockId ->
         EditorCommand.SetBlockType(blockId, BuiltInTypes.heading, headingLevel = level)
     }
