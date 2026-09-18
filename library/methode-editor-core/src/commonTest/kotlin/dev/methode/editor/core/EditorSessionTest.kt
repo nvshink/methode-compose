@@ -280,6 +280,44 @@ class EditorSessionTest {
     }
 
     @Test
+    fun tabMakesTheFollowingBlockAToggleChildAndShiftTabRestoresIt() {
+        val toggleId = NodeId("toggle")
+        val childId = NodeId("child")
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("toggle-doc"), listOf(
+                ToggleNode(toggleId, listOf(TextNode("parent"))),
+                ParagraphNode(childId, listOf(TextNode("child"))),
+            )),
+            selection = EditorSelection.Text(TextPosition(childId, 1), TextPosition(childId, 1)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.IndentBlock(childId)))
+        val nested = assertIs<ToggleNode>(session.snapshot.document.blocks.single())
+        assertEquals(childId, (nested.children.single() as ParagraphNode).id)
+        assertTrue(session.snapshot.document.validate().isValid)
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.OutdentBlock(childId)))
+        assertEquals(listOf(toggleId, childId), session.snapshot.document.blocks.map { it.id })
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun deleteBlockRemovesNestedBlocks() {
+        val toggleId = NodeId("toggle")
+        val childId = NodeId("child")
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("delete-nested"), listOf(
+                ToggleNode(toggleId, children = listOf(ParagraphNode(childId, listOf(TextNode("child"))))),
+            )),
+            selection = EditorSelection.Text(TextPosition(childId, 0), TextPosition(childId, 0)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteBlock(childId)))
+        assertTrue((session.snapshot.document.blocks.single() as ToggleNode).children.isEmpty())
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
     fun codeBlocksRemainEditableAndCanBeConvertedBackToParagraphs() {
         val codeId = NodeId("code")
         val session = EditorSession.create(

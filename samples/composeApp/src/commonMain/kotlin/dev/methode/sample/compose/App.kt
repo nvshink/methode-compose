@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
@@ -86,6 +87,7 @@ import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.RichTextNode
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
+import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.textHosts
 import dev.methode.editor.format.json.CanonicalJsonFormat
@@ -102,6 +104,7 @@ private enum class NewBlockType(val title: String) {
     CODE("Code block"),
     BULLET_LIST("Bullet list"),
     ORDERED_LIST("Numbered list"),
+    TOGGLE("Toggle"),
 }
 
 private enum class DisplayMode(val title: String) {
@@ -202,6 +205,16 @@ fun App() {
         status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Added ${type.title}" else "Could not add ${type.title}"
     }
 
+    fun deleteBlock() {
+        val id = (activeState.selection as? EditorSelection.Text)?.head?.parentId
+        if (id == null) {
+            status = "Place the caret in a block first"
+            return
+        }
+        val result = activeState.deleteBlock(id)
+        status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Block deleted" else "Could not delete this block"
+    }
+
     MaterialTheme {
         Scaffold(
             topBar = {
@@ -231,6 +244,7 @@ fun App() {
                             onInsertChip = ::insertChip,
                             onCreateList = ::toggleList,
                             onInsertBlock = ::insertBlock,
+                            onDeleteBlock = ::deleteBlock,
                         )
                     }
                 }
@@ -276,6 +290,7 @@ private fun EditorToolbar(
     onInsertChip: () -> Unit,
     onCreateList: (Boolean) -> Unit,
     onInsertBlock: (NewBlockType) -> Unit,
+    onDeleteBlock: () -> Unit,
 ) {
     var blockMenuOpen by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
@@ -293,6 +308,7 @@ private fun EditorToolbar(
             ToolbarIconButton(Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list") { onCreateList(false) }
             ToolbarIconButton(Icons.Default.FormatListNumbered, "Numbered list") { onCreateList(true) }
             if (documentSurface) BoxWithBlockMenu(onInsertBlock, blockMenuOpen) { blockMenuOpen = it }
+            if (documentSurface) ToolbarIconButton(Icons.Default.Delete, "Delete block", onClick = onDeleteBlock)
             ToolbarGap()
             ToolbarIconButton(Icons.Default.SelectAll, "Select all", onClick = onSelectAll)
             ToolbarIconButton(Icons.Default.ContentCopy, "Copy selection", onClick = onCopy)
@@ -377,6 +393,7 @@ private fun newBlock(type: NewBlockType, revision: Long): BlockNode {
         NewBlockType.CODE -> CodeBlockNode(id, listOf(TextNode("// new code block")), "kotlin")
         NewBlockType.BULLET_LIST -> BulletListNode(id, listOf(ListItemNode(NodeId("${id.value}-item"), listOf(ParagraphNode(NodeId("${id.value}-text"), text)))))
         NewBlockType.ORDERED_LIST -> OrderedListNode(id, listOf(ListItemNode(NodeId("${id.value}-item"), listOf(ParagraphNode(NodeId("${id.value}-text"), text)))))
+        NewBlockType.TOGGLE -> ToggleNode(id, text)
     }
 }
 
@@ -407,6 +424,7 @@ private fun containsNode(node: RichTextNode, id: NodeId): Boolean {
         is BulletListNode -> node.items.any { containsNode(it, id) }
         is OrderedListNode -> node.items.any { containsNode(it, id) }
         is ListItemNode -> node.content.any { containsNode(it, id) }
+        is ToggleNode -> node.children.any { containsNode(it, id) }
         else -> false
     }
 }

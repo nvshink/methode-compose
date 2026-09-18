@@ -350,6 +350,12 @@ public class MethodeEditorState public constructor(
 
     public fun liftListItem(itemId: NodeId): DispatchResult = dispatch(EditorCommand.LiftListItem(itemId))
 
+    public fun indentBlock(blockId: NodeId): DispatchResult = dispatch(EditorCommand.IndentBlock(blockId))
+
+    public fun outdentBlock(blockId: NodeId): DispatchResult = dispatch(EditorCommand.OutdentBlock(blockId))
+
+    public fun deleteBlock(blockId: NodeId): DispatchResult = dispatch(EditorCommand.DeleteBlock(blockId))
+
     public fun deleteSelection(): DispatchResult = dispatch(EditorCommand.DeleteText())
 
     public fun undo(): DispatchResult = dispatch(EditorCommand.Undo)
@@ -560,11 +566,24 @@ public class MethodeEditorState public constructor(
                 }
                 return result is DispatchResult.Applied
             }
-            Key.Backspace -> if (collapsed && selection.start == 0 && previous != null) {
-                val previousLength = controller.host(previous)?.text?.length ?: 0
-                val result = dispatch(EditorCommand.MergeBlock(previous, id))
-                if (result is DispatchResult.Applied) requestFocus(previous, previousLength)
-                return true
+            Key.Backspace -> if (collapsed && selection.start == 0) {
+                if (field.text.isEmpty()) {
+                    val result = dispatch(EditorCommand.DeleteBlock(id))
+                    if (result is DispatchResult.Applied) {
+                        val focusId = previous?.takeIf { findNode(document.root, it) != null }
+                            ?: next?.takeIf { findNode(document.root, it) != null }
+                        focusId?.let { focus ->
+                            requestFocus(focus, if (focus == previous) controller.host(focus)?.text?.length ?: 0 else 0)
+                        }
+                    }
+                    return true
+                }
+                if (previous != null) {
+                    val previousLength = controller.host(previous)?.text?.length ?: 0
+                    val result = dispatch(EditorCommand.MergeBlock(previous, id))
+                    if (result is DispatchResult.Applied) requestFocus(previous, previousLength)
+                    return true
+                }
             }
             Key.Delete -> if (collapsed && selection.start == field.text.length && next != null) {
                 val result = dispatch(EditorCommand.MergeBlock(id, next))
@@ -1388,6 +1407,7 @@ private fun containsNode(node: RichTextNode, id: NodeId): Boolean = when (node) 
     is BulletListNode -> node.items.any { containsNode(it, id) }
     is OrderedListNode -> node.items.any { containsNode(it, id) }
     is ListItemNode -> node.content.any { containsNode(it, id) }
+    is ToggleNode -> node.children.any { containsNode(it, id) }
     else -> false
 }
 

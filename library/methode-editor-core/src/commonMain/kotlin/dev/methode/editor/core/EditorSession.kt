@@ -743,12 +743,43 @@ private fun insertBlock(snapshot: EditorSnapshot, command: EditorCommand.InsertB
 }
 
 private fun deleteBlock(snapshot: EditorSnapshot, command: EditorCommand.DeleteBlock): ApplyResult {
-    val index = snapshot.document.root.content.indexOfFirst { (it as? IdentifiedNode)?.id == command.blockId }
-    if (index < 0) return reject("Block was not found.", command.blockId)
-    val content = snapshot.document.root.content.toMutableList()
-    content.removeAt(index)
-    val document = snapshot.document.copy(root = DocumentNode(content))
-    return ApplyResult.Success(document, snapshot.selection, snapshot.activeMarks, setOf(command.blockId))
+    fun remove(nodes: List<RichTextNode>): Pair<List<RichTextNode>, Boolean> {
+        val index = nodes.indexOfFirst { (it as? IdentifiedNode)?.id == command.blockId }
+        if (index >= 0) return nodes.toMutableList().also { it.removeAt(index) } to true
+
+        nodes.forEachIndexed { nodeIndex, node ->
+            val nested: RichTextNode? = when (node) {
+                is BulletListNode -> remove(node.items).let { (items, changed) ->
+                    if (changed) node.copy(items = items.map { it as ListItemNode }) else null
+                }
+                is OrderedListNode -> remove(node.items).let { (items, changed) ->
+                    if (changed) node.copy(items = items.map { it as ListItemNode }) else null
+                }
+                is ListItemNode -> remove(node.content).let { (content, changed) ->
+                    if (changed) node.copy(content = content) else null
+                }
+                is ToggleNode -> remove(node.children).let { (children, changed) ->
+                    if (changed) node.copy(children = children) else null
+                }
+                else -> null
+            }
+            if (nested != null) {
+                val result = nodes.toMutableList()
+                result[nodeIndex] = nested
+                return result to true
+            }
+        }
+        return nodes to false
+    }
+
+    val (content, changed) = remove(snapshot.document.root.content)
+    if (!changed) return reject("Block was not found.", command.blockId)
+    return ApplyResult.Success(
+        snapshot.document.copy(root = DocumentNode(content)),
+        snapshot.selection,
+        snapshot.activeMarks,
+        setOf(command.blockId),
+    )
 }
 
 private fun wrapList(snapshot: EditorSnapshot, command: EditorCommand.WrapList): ApplyResult {
@@ -1057,7 +1088,14 @@ private fun outdentBlock(snapshot: EditorSnapshot, command: EditorCommand.Outden
 
 private fun indentOrOutdent(snapshot: EditorSnapshot, blockId: NodeId, indent: Boolean): ApplyResult {
     val context = findListContext(snapshot.document.root, blockId)
-        ?: return reject("Block is not inside a list item.", blockId)
+    if (context == null) {
+        val document = moveRelativeToToggle(snapshot.document, blockId, indent)
+            ?: return reject(
+                if (indent) "Block cannot be indented here." else "Block is not a toggle child.",
+                blockId,
+            )
+        return ApplyResult.Success(document, snapshot.selection, snapshot.activeMarks, setOf(blockId))
+    }
     val source = findNode(snapshot.document.root, context.listId) as? BlockNode
         ?: return reject("List was not found.", blockId)
     val sourceItems = when (source) {
@@ -1098,6 +1136,66 @@ private fun indentOrOutdent(snapshot: EditorSnapshot, blockId: NodeId, indent: B
         snapshot.activeMarks,
         setOf(blockId, context.listId, parentListId, parentItemId, item.id),
     )
+}
+
+/** Moves a block into the preceding toggle, or one level out of a toggle. */
+private fun moveRelativeToToggle(
+    document: RichTextDocument,
+    blockId: NodeId,
+    indent: Boolean,
+): RichTextDocument? {
+    fun rewrite(nodes: List<RichTextNode>): Pair<List<RichTextNode>, Boolean> {
+        if (indent) {
+            val index = nodes.indexOfFirst { (it as? IdentifiedNode)?.id == blockId }
+            val previous = nodes.getOrNull(index - 1) as? ToggleNode
+            if (index > 0 && previous != null) {
+                val result = nodes.toMutableList()
+                result[index - 1] = previous.copy(children = previous.children + nodes[index])
+                result.removeAt(index)
+                return result to true
+            }
+        } else {
+            nodes.forEachIndexed { index, node ->
+                if (node is ToggleNode) {
+                    val childIndex = node.children.indexOfFirst { (it as? IdentifiedNode)?.id == blockId }
+                    if (childIndex >= 0) {
+                        val result = nodes.toMutableList()
+                        val child = node.children[childIndex]
+                        result[index] = node.copy(children = node.children.toMutableList().also { it.removeAt(childIndex) })
+                        result.add(index + 1, child)
+                        return result to true
+                    }
+                }
+            }
+        }
+
+        nodes.forEachIndexed { index, node ->
+            val nested: RichTextNode? = when (node) {
+                is BulletListNode -> rewrite(node.items).let { (items, changed) ->
+                    if (changed) node.copy(items = items.map { it as ListItemNode }) else null
+                }
+                is OrderedListNode -> rewrite(node.items).let { (items, changed) ->
+                    if (changed) node.copy(items = items.map { it as ListItemNode }) else null
+                }
+                is ListItemNode -> rewrite(node.content).let { (content, changed) ->
+                    if (changed) node.copy(content = content) else null
+                }
+                is ToggleNode -> rewrite(node.children).let { (children, changed) ->
+                    if (changed) node.copy(children = children) else null
+                }
+                else -> null
+            }
+            if (nested != null) {
+                val result = nodes.toMutableList()
+                result[index] = nested
+                return result to true
+            }
+        }
+        return nodes to false
+    }
+
+    val (content, changed) = rewrite(document.root.content)
+    return if (changed) document.copy(root = DocumentNode(content)) else null
 }
 
 private data class ListContext(
