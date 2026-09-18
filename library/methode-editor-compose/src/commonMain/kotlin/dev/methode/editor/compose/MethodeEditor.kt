@@ -241,6 +241,7 @@ public class MethodeTextFieldState internal constructor(
 /** Foundation-only colors used by the default renderer. */
 public object MethodeEditorDefaults {
     public val selectionColor: Color = Color(0x663D7BFF)
+    public val placeholderColor: Color = Color(0xFF757575)
     public val linkColor: Color = Color(0xFF1565C0)
     public val codeBackgroundColor: Color = Color(0x14000000)
     public val chipBackgroundColor: Color = Color(0x223D7BFF)
@@ -964,11 +965,13 @@ public fun MethodeTextField(
     state: MethodeTextFieldState,
     modifier: Modifier = Modifier,
     extensions: MethodeEditorExtensionSet = MethodeEditorExtensionSet.defaults(),
+    quoteBackgroundColor: Color = Color.Transparent,
 ) {
     MethodeEditor(
         state = state.editor,
         modifier = modifier,
         renderers = MethodeEditorRendererSlots(byType = extensions.renderers),
+        quoteBackgroundColor = quoteBackgroundColor,
     )
 }
 
@@ -981,6 +984,7 @@ public fun MethodeEditor(
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     renderers: MethodeEditorRendererSlots = MethodeEditorRendererSlots(),
     editable: Boolean = state.editable,
+    quoteBackgroundColor: Color = Color.Transparent,
 ) {
     LazyColumn(
         modifier = modifier,
@@ -992,7 +996,7 @@ public fun MethodeEditor(
             key = { it.value },
         ) { id ->
             val block = state.blockState(id) ?: return@items
-            RenderBlock(block, renderers, state, editable)
+            RenderBlock(block, renderers, state, editable, quoteBackgroundColor)
         }
     }
 }
@@ -1003,6 +1007,7 @@ private fun RenderBlock(
     renderers: MethodeEditorRendererSlots,
     editor: MethodeEditorState,
     editable: Boolean,
+    quoteBackgroundColor: Color,
 ) {
     val custom = renderers.byType[state.block.type]
     if (custom != null) {
@@ -1023,12 +1028,12 @@ private fun RenderBlock(
     when (state.block) {
         is ParagraphNode, is HeadingNode, is CodeBlockNode -> RenderTextBlock(state, editor, editable)
         is TodoNode -> RenderTodo(state, editor, editable)
-        is ToggleNode -> RenderToggle(state, editor, editable)
-        is QuoteNode -> RenderQuote(state, editor, editable)
-        is TableNode -> RenderTable(state, editor, editable)
+        is ToggleNode -> RenderToggle(state, editor, editable, quoteBackgroundColor)
+        is QuoteNode -> RenderQuote(state, editor, editable, quoteBackgroundColor)
+        is TableNode -> RenderTable(state, editor, editable, quoteBackgroundColor)
         is DividerNode -> RenderDivider(state)
-        is BulletListNode -> if (renderers.bulletList != null) renderers.bulletList.invoke(state) else RenderBulletList(state, editor, editable)
-        is OrderedListNode -> if (renderers.orderedList != null) renderers.orderedList.invoke(state) else RenderOrderedList(state, editor, editable)
+        is BulletListNode -> if (renderers.bulletList != null) renderers.bulletList.invoke(state) else RenderBulletList(state, editor, editable, quoteBackgroundColor)
+        is OrderedListNode -> if (renderers.orderedList != null) renderers.orderedList.invoke(state) else RenderOrderedList(state, editor, editable, quoteBackgroundColor)
         else -> (renderers.fallback ?: ::RenderFallback)(state)
     }
 }
@@ -1075,7 +1080,12 @@ private fun RenderTodo(state: MethodeEditorBlockState, editor: MethodeEditorStat
 }
 
 @Composable
-private fun RenderToggle(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderToggle(
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     val block = state.block as ToggleNode
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -1090,16 +1100,26 @@ private fun RenderToggle(state: MethodeEditorBlockState, editor: MethodeEditorSt
         }
         if (block.expanded) {
             Column(modifier = Modifier.padding(start = 20.dp)) {
-                block.children.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+                block.children.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
             }
         }
     }
 }
 
 @Composable
-private fun RenderQuote(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderQuote(
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     val block = state.block as QuoteNode
-    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(quoteBackgroundColor)
+            .padding(horizontal = 8.dp),
+    ) {
         Box(
             modifier = Modifier
                 .width(2.dp)
@@ -1108,7 +1128,7 @@ private fun RenderQuote(state: MethodeEditorBlockState, editor: MethodeEditorSta
         )
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
-            block.children.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+            block.children.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
         }
         Spacer(Modifier.width(8.dp))
         Box(
@@ -1121,7 +1141,12 @@ private fun RenderQuote(state: MethodeEditorBlockState, editor: MethodeEditorSta
 }
 
 @Composable
-private fun RenderTable(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderTable(
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     val block = state.block as TableNode
     Column(
         modifier = Modifier
@@ -1173,7 +1198,7 @@ private fun RenderTable(state: MethodeEditorBlockState, editor: MethodeEditorSta
                             .border(1.dp, MethodeEditorDefaults.listMarkerColor)
                             .padding(6.dp),
                     ) {
-                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
                     }
                 }
             }
@@ -1195,15 +1220,25 @@ private fun RenderDivider(state: MethodeEditorBlockState) {
 }
 
 @Composable
-private fun RenderBulletList(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderBulletList(
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     val block = state.block as BulletListNode
-    RenderList(state, editor, editable, block.items, ordered = false, start = 1)
+    RenderList(state, editor, editable, block.items, quoteBackgroundColor, ordered = false, start = 1)
 }
 
 @Composable
-private fun RenderOrderedList(state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderOrderedList(
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     val block = state.block as OrderedListNode
-    RenderList(state, editor, editable, block.items, ordered = true, start = block.start)
+    RenderList(state, editor, editable, block.items, quoteBackgroundColor, ordered = true, start = block.start)
 }
 
 @Composable
@@ -1212,6 +1247,7 @@ private fun RenderList(
     editor: MethodeEditorState,
     editable: Boolean,
     items: List<ListItemNode>,
+    quoteBackgroundColor: Color,
     ordered: Boolean,
     start: Int,
 ) {
@@ -1233,7 +1269,7 @@ private fun RenderList(
                 )
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    item.content.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+                    item.content.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
                 }
             }
         }
@@ -1241,7 +1277,13 @@ private fun RenderList(
 }
 
 @Composable
-private fun RenderNestedNode(node: RichTextNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderNestedNode(
+    node: RichTextNode,
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     when (node) {
         is ParagraphNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default, "List item")
         is HeadingNode -> RenderInlineBlock(
@@ -1255,19 +1297,30 @@ private fun RenderNestedNode(node: RichTextNode, state: MethodeEditorBlockState,
         )
         is CodeBlockNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle(fontFamily = FontFamily.Monospace), "List item code")
         is TodoNode -> RenderTodoNested(node, state, editor, editable)
-        is ToggleNode -> RenderToggleNested(node, state, editor, editable)
-        is QuoteNode -> RenderQuoteNested(node, state, editor, editable)
-        is TableNode -> RenderTableNested(node, state, editor, editable)
+        is ToggleNode -> RenderToggleNested(node, state, editor, editable, quoteBackgroundColor)
+        is QuoteNode -> RenderQuoteNested(node, state, editor, editable, quoteBackgroundColor)
+        is TableNode -> RenderTableNested(node, state, editor, editable, quoteBackgroundColor)
         is DividerNode -> BasicText("────────", modifier = Modifier.fillMaxWidth())
-        is BulletListNode -> RenderNestedList(node, state, editor, editable, ordered = false, start = 1)
-        is OrderedListNode -> RenderNestedList(node, state, editor, editable, ordered = true, start = node.start)
+        is BulletListNode -> RenderNestedList(node, state, editor, editable, quoteBackgroundColor, ordered = false, start = 1)
+        is OrderedListNode -> RenderNestedList(node, state, editor, editable, quoteBackgroundColor, ordered = true, start = node.start)
         else -> Unit
     }
 }
 
 @Composable
-private fun RenderQuoteNested(node: QuoteNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
-    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+private fun RenderQuoteNested(
+    node: QuoteNode,
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(quoteBackgroundColor)
+            .padding(horizontal = 8.dp),
+    ) {
         Box(
             modifier = Modifier
                 .width(2.dp)
@@ -1276,7 +1329,7 @@ private fun RenderQuoteNested(node: QuoteNode, state: MethodeEditorBlockState, e
         )
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
-            node.children.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+            node.children.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
         }
         Spacer(Modifier.width(8.dp))
         Box(
@@ -1289,7 +1342,13 @@ private fun RenderQuoteNested(node: QuoteNode, state: MethodeEditorBlockState, e
 }
 
 @Composable
-private fun RenderTableNested(node: TableNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderTableNested(
+    node: TableNode,
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp)) {
         node.rows.forEach { row ->
             Row(modifier = Modifier.fillMaxWidth()) {
@@ -1300,7 +1359,7 @@ private fun RenderTableNested(node: TableNode, state: MethodeEditorBlockState, e
                             .border(1.dp, MethodeEditorDefaults.listMarkerColor)
                             .padding(4.dp),
                     ) {
-                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable) }
+                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
                     }
                 }
             }
@@ -1322,7 +1381,13 @@ private fun RenderTodoNested(node: TodoNode, state: MethodeEditorBlockState, edi
 }
 
 @Composable
-private fun RenderToggleNested(node: ToggleNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderToggleNested(
+    node: ToggleNode,
+    state: MethodeEditorBlockState,
+    editor: MethodeEditorState,
+    editable: Boolean,
+    quoteBackgroundColor: Color,
+) {
     Column {
         Row {
             BasicText(
@@ -1333,7 +1398,7 @@ private fun RenderToggleNested(node: ToggleNode, state: MethodeEditorBlockState,
             )
             RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default, "Toggle")
         }
-        if (node.expanded) node.children.forEach { RenderNestedNode(it, state, editor, editable) }
+        if (node.expanded) node.children.forEach { RenderNestedNode(it, state, editor, editable, quoteBackgroundColor) }
     }
 }
 
@@ -1343,6 +1408,7 @@ private fun RenderNestedList(
     state: MethodeEditorBlockState,
     editor: MethodeEditorState,
     editable: Boolean,
+    quoteBackgroundColor: Color,
     ordered: Boolean,
     start: Int,
 ) {
@@ -1356,7 +1422,7 @@ private fun RenderNestedList(
             Row {
                 BasicText(if (ordered) "${start + index}." else "•")
                 Spacer(Modifier.width(8.dp))
-                Column { item.content.forEach { RenderNestedNode(it, state, editor, editable) } }
+                Column { item.content.forEach { RenderNestedNode(it, state, editor, editable, quoteBackgroundColor) } }
             }
         }
     }
@@ -1420,6 +1486,7 @@ private fun EditableTextBlock(
     val value = compositionValue
         ?.takeIf { compositionRevision == editor.snapshot.revision }
         ?: canonicalValue
+    val placeholder = placeholderText(state.id, value.text, editor.selection, label)
     BasicTextField(
         // Canonical document content is the value. The only local exception is an
         // active IME composition, which must remain visible until it commits.
@@ -1442,7 +1509,30 @@ private fun EditableTextBlock(
             .semantics {
                 contentDescription = label
             },
+        decorationBox = { innerTextField ->
+            Box {
+                if (placeholder != null) {
+                    BasicText(
+                        text = placeholder,
+                        style = style.copy(color = MethodeEditorDefaults.placeholderColor),
+                    )
+                }
+                innerTextField()
+            }
+        },
     )
+}
+
+internal fun placeholderText(
+    blockId: NodeId,
+    text: String,
+    selection: EditorSelection,
+    label: String,
+): String? {
+    val textSelection = selection as? EditorSelection.Text ?: return null
+    if (textSelection.anchor != textSelection.head || textSelection.head.parentId != blockId) return null
+    if (text.isNotEmpty()) return null
+    return label
 }
 
 private fun editableMarkedText(content: List<RichTextNode>): AnnotatedString =

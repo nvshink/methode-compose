@@ -95,6 +95,44 @@ class RichTextModelTest {
     }
 
     @Test
+    fun wrappersAcceptOnlyTheirConfiguredBlockTypes() {
+        val quote = QuoteNode(
+            NodeId("quote"),
+            listOf(
+                ParagraphNode(NodeId("quote-p")),
+                OrderedListNode(NodeId("quote-ordered")),
+                BulletListNode(NodeId("quote-bullet")),
+            ),
+        )
+        val table = TableNode(
+            NodeId("table"),
+            listOf(TableRow(listOf(TableCell(listOf(
+                ParagraphNode(NodeId("table-p")),
+                OrderedListNode(NodeId("table-ordered")),
+                BulletListNode(NodeId("table-bullet")),
+                ToggleNode(NodeId("table-toggle")),
+                TodoNode(NodeId("table-todo")),
+            ))))),
+        )
+
+        assertTrue(RichTextDocument(DocumentId("valid-wrappers"), listOf(quote, table)).validate().isValid)
+        assertTrue(
+            RichTextDocument(
+                DocumentId("invalid-quote"),
+                listOf(QuoteNode(NodeId("quote"), listOf(HeadingNode(NodeId("heading"), 1)))),
+            ).validate().diagnostics.any { it.code == DiagnosticCode.INVALID_CHILD },
+        )
+        assertTrue(
+            RichTextDocument(
+                DocumentId("invalid-table"),
+                listOf(TableNode(NodeId("table"), listOf(TableRow(listOf(TableCell(listOf(
+                    CodeBlockNode(NodeId("code")),
+                ))))))),
+            ).validate().diagnostics.any { it.code == DiagnosticCode.INVALID_CHILD },
+        )
+    }
+
+    @Test
     fun validatorRejectsDuplicateIdsAndPreservesValidUnknownNode() {
         val unknown = UnknownNode(
             id = NodeId("extension-1"),

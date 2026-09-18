@@ -41,6 +41,28 @@ import kotlin.test.assertTrue
 
 class MethodeEditorStateTest {
     @Test
+    fun placeholderIsShownOnlyForAnEmptyBlockCaret() {
+        val headingId = NodeId("placeholder-heading")
+        val otherId = NodeId("placeholder-other")
+        val heading = HeadingNode(headingId, level = 1)
+
+        assertEquals(
+            "Heading 1",
+            placeholderText(headingId, "", caret(headingId, 0), "Heading 1"),
+        )
+        assertNull(
+            placeholderText(
+                headingId,
+                "",
+                EditorSelection.Text(TextPosition(headingId, 0), TextPosition(headingId, 1)),
+                "Heading 1",
+            ),
+        )
+        assertNull(placeholderText(headingId, "text", caret(headingId, 0), "Heading 1"))
+        assertNull(placeholderText(headingId, "", caret(otherId, 0), "Heading 1"))
+    }
+
+    @Test
     fun unchangedBlocksKeepTheirHolders() {
         val first = NodeId("p1")
         val second = NodeId("p2")

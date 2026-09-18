@@ -214,7 +214,10 @@ fun App() {
         }
         val block = newBlock(type, activeState.snapshot.revision)
         val result = activeState.dispatch(EditorCommand.InsertBlock(block, current + 1))
-        status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Added ${type.title}" else "Could not add ${type.title}"
+        status = when (result) {
+            is dev.methode.editor.core.DispatchResult.Applied -> "Added ${type.title}"
+            is dev.methode.editor.core.DispatchResult.Rejected -> result.reason.message
+        }
     }
 
     fun deleteBlock() {
@@ -298,7 +301,11 @@ fun App() {
                 Text(status, color = MaterialTheme.colorScheme.primary)
                 when (displayMode) {
                     DisplayMode.EDITOR -> if (tab == SurfaceTab.DOCUMENT) {
-                        MethodeTextField(documentState, Modifier.fillMaxWidth().weight(1f))
+                        MethodeTextField(
+                            documentState,
+                            Modifier.fillMaxWidth().weight(1f),
+                            quoteBackgroundColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        )
                     } else {
                         MethodeBasicTextField(basicState, Modifier.fillMaxWidth().weight(1f))
                     }

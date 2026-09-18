@@ -146,7 +146,7 @@ class CanonicalJsonFormatTest {
                     NodeId("quote"),
                     listOf(
                         ParagraphNode(NodeId("quote-p"), listOf(TextNode("quoted"))),
-                        HeadingNode(NodeId("quote-h"), 2, listOf(TextNode("heading"))),
+                        ParagraphNode(NodeId("quote-p2"), listOf(TextNode("heading"))),
                     ),
                 ),
                 TableNode(

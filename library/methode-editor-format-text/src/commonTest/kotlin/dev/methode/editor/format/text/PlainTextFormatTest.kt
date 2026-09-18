@@ -60,7 +60,7 @@ class PlainTextFormatTest {
             listOf(
                 QuoteNode(NodeId("quote"), listOf(
                     ParagraphNode(NodeId("quote-p"), listOf(TextNode("one"))),
-                    HeadingNode(NodeId("quote-h"), 2, listOf(TextNode("two"))),
+                    ParagraphNode(NodeId("quote-p2"), listOf(TextNode("two"))),
                 )),
                 TableNode(NodeId("table"), listOf(
                     TableRow(listOf(
@@ -71,6 +71,6 @@ class PlainTextFormatTest {
             ),
         )
 
-        assertEquals("> one\n> ## two\n| a\\|b | c |", PlainTextFormat.project(document))
+        assertEquals("> one\n> two\n| a\\|b | c |", PlainTextFormat.project(document))
     }
 }

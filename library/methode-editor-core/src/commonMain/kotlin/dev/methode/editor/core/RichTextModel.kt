@@ -295,10 +295,10 @@ public object RichTextSchemas {
                 BuiltInTypes.todo, BuiltInTypes.toggle,
                 BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.divider,
             )),
-            NodeDefinition(BuiltInTypes.quote, NodeKind.BLOCK, baseBlockTypes),
+            NodeDefinition(BuiltInTypes.quote, NodeKind.BLOCK, quoteBlockTypes),
             NodeDefinition(BuiltInTypes.table, NodeKind.BLOCK, setOf(BuiltInTypes.tableRow)),
             NodeDefinition(BuiltInTypes.tableRow, NodeKind.BLOCK, setOf(BuiltInTypes.tableCell)),
-            NodeDefinition(BuiltInTypes.tableCell, NodeKind.BLOCK, baseBlockTypes),
+            NodeDefinition(BuiltInTypes.tableCell, NodeKind.BLOCK, tableCellBlockTypes),
             NodeDefinition(BuiltInTypes.divider, NodeKind.BLOCK),
             NodeDefinition(BuiltInTypes.bulletList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
             NodeDefinition(BuiltInTypes.orderedList, NodeKind.BLOCK, setOf(BuiltInTypes.listItem)),
@@ -326,7 +326,8 @@ public object RichTextSchemas {
 public data class NodeDefinition(
     public val type: TypeId,
     public val kind: NodeKind,
-    public val allowedChildren: Set<TypeId> = emptySet(),
+    /** Null means that this node does not impose a child-type restriction. */
+    public val allowedChildren: Set<TypeId>? = null,
 )
 
 public data class MarkDefinition(public val type: TypeId)
@@ -391,10 +392,10 @@ private fun builtInNodeDefinition(type: TypeId): NodeDefinition? = when (type) {
         BuiltInTypes.todo, BuiltInTypes.toggle,
         BuiltInTypes.bulletList, BuiltInTypes.orderedList, BuiltInTypes.divider,
     ))
-    BuiltInTypes.quote -> NodeDefinition(type, NodeKind.BLOCK, baseBlockTypes)
+    BuiltInTypes.quote -> NodeDefinition(type, NodeKind.BLOCK, quoteBlockTypes)
     BuiltInTypes.table -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.tableRow))
     BuiltInTypes.tableRow -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.tableCell))
-    BuiltInTypes.tableCell -> NodeDefinition(type, NodeKind.BLOCK, baseBlockTypes)
+    BuiltInTypes.tableCell -> NodeDefinition(type, NodeKind.BLOCK, tableCellBlockTypes)
     BuiltInTypes.divider -> NodeDefinition(type, NodeKind.BLOCK)
     BuiltInTypes.bulletList, BuiltInTypes.orderedList -> NodeDefinition(type, NodeKind.BLOCK, setOf(BuiltInTypes.listItem))
     BuiltInTypes.listItem -> NodeDefinition(type, NodeKind.BLOCK, setOf(
@@ -407,15 +408,18 @@ private fun builtInNodeDefinition(type: TypeId): NodeDefinition? = when (type) {
     else -> null
 }
 
-private val baseBlockTypes: Set<TypeId> = setOf(
+private val quoteBlockTypes: Set<TypeId> = setOf(
     BuiltInTypes.paragraph,
-    BuiltInTypes.heading,
-    BuiltInTypes.codeBlock,
-    BuiltInTypes.todo,
-    BuiltInTypes.toggle,
     BuiltInTypes.bulletList,
     BuiltInTypes.orderedList,
-    BuiltInTypes.divider,
+)
+
+private val tableCellBlockTypes: Set<TypeId> = setOf(
+    BuiltInTypes.paragraph,
+    BuiltInTypes.bulletList,
+    BuiltInTypes.orderedList,
+    BuiltInTypes.toggle,
+    BuiltInTypes.todo,
 )
 
 public enum class DiagnosticSeverity { INFO, WARNING, ERROR }
@@ -523,7 +527,7 @@ public object SchemaCompiler {
             type = schema.rootType,
         )
         nodes.values.forEach { definition ->
-            definition.allowedChildren.forEach { child ->
+            definition.allowedChildren.orEmpty().forEach { child ->
                 if (child !in nodes) diagnostics += Diagnostic(
                     DiagnosticCode.UNKNOWN_TYPE_REFERENCE,
                     "Node '${definition.type}' references undeclared child '$child'.",
@@ -753,7 +757,10 @@ public object SchemaValidator {
                 type = node.type,
             )
         }
-        if (node !is UnknownNode && parent != null && schema.nodes[parent]?.allowedChildren?.contains(node.type) != true) diagnostics += Diagnostic(
+        val parentDefinition = parent?.let(schema.nodes::get)
+        if (node !is UnknownNode && parent != null &&
+            (parentDefinition == null || parentDefinition.allowedChildren?.contains(node.type) == false)
+        ) diagnostics += Diagnostic(
             DiagnosticCode.INVALID_CHILD,
             "Node '${node.type}' is not allowed inside '$parent'.",
             path,

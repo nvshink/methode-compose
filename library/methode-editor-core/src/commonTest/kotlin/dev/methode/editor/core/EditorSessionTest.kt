@@ -489,6 +489,27 @@ class EditorSessionTest {
     }
 
     @Test
+    fun wrapperInsertionRejectsUnsupportedTypesWithDiagnostic() {
+        val childId = NodeId("quote-child")
+        val session = EditorSession.create(
+            RichTextDocument(
+                DocumentId("wrapper-insertion"),
+                listOf(QuoteNode(NodeId("quote"), listOf(ParagraphNode(childId, listOf(TextNode("abc")))))),
+            ),
+            selection = EditorSelection.Text(TextPosition(childId, 1), TextPosition(childId, 1)),
+        )
+        val before = session.snapshot
+
+        val rejected = assertIs<DispatchResult.Rejected>(session.dispatch(
+            EditorCommand.SplitBlock(childId, 1, NodeId("heading"), BuiltInTypes.heading),
+        ))
+
+        assertEquals(DiagnosticCode.INVALID_CHILD, rejected.reason.reason.code)
+        assertTrue(rejected.reason.message.contains("core:heading"))
+        assertEquals(before, session.snapshot)
+    }
+
+    @Test
     fun tableCommandsKeepOneByOneMinimumAndRejectCrossCellSelection() {
         val tableId = NodeId("table")
         val firstId = NodeId("cell-0-0")
