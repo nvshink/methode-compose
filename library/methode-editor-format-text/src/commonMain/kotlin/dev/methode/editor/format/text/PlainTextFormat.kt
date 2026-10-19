@@ -4,6 +4,7 @@ import dev.methode.editor.core.BulletListNode
 import dev.methode.editor.core.ChipNode
 import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.DividerNode
+import dev.methode.editor.core.ExtensionTextNode
 import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.OrderedListNode
@@ -34,6 +35,7 @@ public object PlainTextFormat {
 
     private fun renderBlock(node: RichTextNode, indent: String): List<String> = when (node) {
         is ParagraphNode -> listOf(indent + inlineText(node.content))
+        is ExtensionTextNode -> listOf(indent + inlineText(node.content))
         is HeadingNode -> listOf(indent + "#".repeat(node.level.coerceIn(1, 6)) + " " + inlineText(node.content))
         is CodeBlockNode -> listOf(indent + inlineText(node.content))
         is TodoNode -> listOf(indent + (if (node.checked) "[x] " else "[] ") + inlineText(node.content))
@@ -72,6 +74,7 @@ public object PlainTextFormat {
 
     private fun blockText(node: RichTextNode): String = when (node) {
         is ParagraphNode -> inlineText(node.content)
+        is ExtensionTextNode -> inlineText(node.content)
         is HeadingNode -> inlineText(node.content)
         is CodeBlockNode -> inlineText(node.content)
         is TodoNode -> (if (node.checked) "[x] " else "[] ") + inlineText(node.content)

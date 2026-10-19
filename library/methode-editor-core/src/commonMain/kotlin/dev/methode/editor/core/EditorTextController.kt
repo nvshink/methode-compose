@@ -4,8 +4,12 @@ package dev.methode.editor.core
 public data class EditorTextRange(
     public val start: Int,
     public val endExclusive: Int,
+    /** True when the native selection anchor is at [endExclusive]. */
+    public val backward: Boolean = false,
 ) {
     public val collapsed: Boolean get() = start == endExclusive
+    public val anchor: Int get() = if (backward) endExclusive else start
+    public val head: Int get() = if (backward) start else endExclusive
 }
 
 /** The text and local selection currently projected for one logical text host. */
@@ -86,13 +90,17 @@ public class EditorTextController(
     public val snapshot: EditorSnapshot get() = snapshotState
 
     public val hosts: List<EditorTextHostState>
-        get() = snapshotState.document.textHosts().map { host ->
-            val buffer = buffers[host.id]
-            EditorTextHostState(
-                id = host.id,
-                text = buffer?.displayText ?: host.text,
-                selection = buffer?.selection ?: localSelection(snapshotState, host.id),
-            )
+        get() {
+            val canonicalHosts = snapshotState.document.textHosts()
+            val selectionProjection = HostSelectionProjection(canonicalHosts, snapshotState.selection as? EditorSelection.Text)
+            return canonicalHosts.mapIndexed { index, host ->
+                val buffer = buffers[host.id]
+                EditorTextHostState(
+                    id = host.id,
+                    text = buffer?.displayText ?: host.text,
+                    selection = buffer?.selection ?: selectionProjection.selection(index),
+                )
+            }
         }
 
     init {
@@ -100,7 +108,7 @@ public class EditorTextController(
         subscription = session.subscribe { change -> applySnapshot(change.snapshot) }
     }
 
-    public fun host(id: NodeId): EditorTextHostState? = hosts.firstOrNull { it.id == id }
+    public fun host(id: NodeId): EditorTextHostState? = directHostState(id)
 
     /** Subscribes to controller state changes without exposing Compose state. */
     public fun subscribe(listener: (EditorTextController) -> Unit): EditorSubscription {
@@ -129,7 +137,7 @@ public class EditorTextController(
         }
 
         val buffer = buffers.getOrPut(id) {
-            Buffer(canonical.text, canonical.text, localSelection(snapshotState, id))
+            Buffer(canonical.text, canonical.text, directHostState(id)?.selection ?: EditorTextRange(0, 0))
         }
         buffer.displayText = text
         buffer.selection = selection
@@ -148,8 +156,8 @@ public class EditorTextController(
             buffer.pendingText = null
             val current = session.snapshot.selection
             val desired = EditorSelection.Text(
-                TextPosition(id, selection.start),
-                TextPosition(id, selection.endExclusive),
+                TextPosition(id, selection.anchor),
+                TextPosition(id, selection.head),
             )
             val result = if (current != desired) dispatch(EditorCommand.SetSelection(desired)) else null
             reconcileBuffer(id, text)
@@ -172,8 +180,8 @@ public class EditorTextController(
             buffer.pendingText = null
             if (snapshot.revision == beforeRules) {
                 val desired = EditorSelection.Text(
-                    TextPosition(id, selection.start.coerceAtMost(buffer.committedText.length)),
-                    TextPosition(id, selection.endExclusive.coerceAtMost(buffer.committedText.length)),
+                    TextPosition(id, selection.anchor.coerceAtMost(buffer.committedText.length)),
+                    TextPosition(id, selection.head.coerceAtMost(buffer.committedText.length)),
                 )
                 if (session.snapshot.selection != desired) dispatch(EditorCommand.SetSelection(desired))
             }
@@ -193,8 +201,8 @@ public class EditorTextController(
         return dispatch(
             EditorCommand.SetSelection(
                 EditorSelection.Text(
-                    TextPosition(id, selection.start),
-                    TextPosition(id, selection.endExclusive),
+                    TextPosition(id, selection.anchor),
+                    TextPosition(id, selection.head),
                 ),
             ),
         )
@@ -219,6 +227,13 @@ public class EditorTextController(
                 ?.let { reconcileBuffer(id, it) }
         }
         return matched
+    }
+
+    /** Applies inline formatting and block-start rules after a document-range input commit. */
+    public fun applyCommittedInputRules(id: NodeId): Boolean {
+        val beforeRevision = snapshot.revision
+        applyRealtimeInputRule(id)
+        return snapshot.revision != beforeRevision
     }
 
     public fun dispatch(command: EditorCommand): DispatchResult {
@@ -270,21 +285,83 @@ public class EditorTextController(
     private fun applySnapshot(next: EditorSnapshot) {
         if (disposed) return
         snapshotState = next
-        val activeIds = next.document.textHosts().mapTo(hashSetOf(), TextHost::id)
+        val canonicalHosts = next.document.textHosts()
+        val selectionProjection = HostSelectionProjection(canonicalHosts, next.selection as? EditorSelection.Text)
+        val activeIds = canonicalHosts.mapTo(hashSetOf(), TextHost::id)
         buffers.keys.toList().filterNot(activeIds::contains).forEach(buffers::remove)
-        next.document.textHosts().forEach { host ->
+        canonicalHosts.forEachIndexed { index, host ->
             buffers[host.id]?.let { buffer ->
                 if (buffer.compositionBaseText == null) {
                     if (buffer.pendingText == host.text) buffer.pendingText = null
                     if (buffer.pendingText == null) {
                         buffer.committedText = host.text
                         buffer.displayText = host.text
-                        buffer.selection = localSelection(next, host.id)
+                        buffer.selection = selectionProjection.selection(index)
                     }
                 }
             }
         }
         notifyListeners()
+    }
+
+    private fun directHostState(requestedId: NodeId): EditorTextHostState? {
+        val current = snapshotState
+        val selection = current.selection as? EditorSelection.Text
+        var order = 0
+        var targetIndex = -1
+        var target: TextHost? = null
+        var anchorIndex = -1
+        var anchorHost: TextHost? = null
+        var headIndex = -1
+        var headHost: TextHost? = null
+        visitTextHostNodes(current.document.root) { id, content ->
+            val index = order++
+            if (id == requestedId || id == selection?.anchor?.parentId || id == selection?.head?.parentId) {
+                val host = TextHost(id, content)
+                if (id == requestedId && targetIndex < 0) {
+                    targetIndex = index
+                    target = host
+                }
+                if (id == selection?.anchor?.parentId && anchorIndex < 0) {
+                    anchorIndex = index
+                    anchorHost = host
+                }
+                if (id == selection?.head?.parentId && headIndex < 0) {
+                    headIndex = index
+                    headHost = host
+                }
+            }
+        }
+        val canonical = target ?: return null
+        val buffer = buffers[requestedId]
+        val localSelection = if (selection != null && anchorIndex >= 0 && headIndex >= 0 &&
+            isValidTextOffset(anchorHost!!.text, selection.anchor.offset) &&
+            isValidTextOffset(headHost!!.text, selection.head.offset)
+        ) {
+            val startIndex = minOf(anchorIndex, headIndex)
+            val endIndex = maxOf(anchorIndex, headIndex)
+            val startOffset = if (anchorIndex <= headIndex) selection.anchor.offset else selection.head.offset
+            val endOffset = if (anchorIndex <= headIndex) selection.head.offset else selection.anchor.offset
+            val backward = anchorIndex > headIndex ||
+                anchorIndex == headIndex && selection.anchor.offset > selection.head.offset
+            when {
+                startIndex == endIndex && targetIndex == startIndex -> EditorTextRange(
+                    minOf(startOffset, endOffset), maxOf(startOffset, endOffset), backward,
+                )
+                startIndex != endIndex && targetIndex in startIndex..endIndex -> EditorTextRange(
+                    if (targetIndex == startIndex) startOffset else 0,
+                    if (targetIndex == endIndex) endOffset else canonical.length,
+                )
+                else -> EditorTextRange(0, 0)
+            }
+        } else {
+            EditorTextRange(0, 0)
+        }
+        return EditorTextHostState(
+            requestedId,
+            buffer?.displayText ?: canonical.text,
+            buffer?.selection ?: localSelection,
+        )
     }
 
     private fun reconcileBuffer(id: NodeId, text: String) {
@@ -354,7 +431,9 @@ public class EditorTextController(
 
     private fun basicSurfaceDiagnostic(command: EditorCommand): Diagnostic? = when (command) {
         is EditorCommand.InsertBlock,
+        is EditorCommand.MoveBlock,
         is EditorCommand.DeleteBlock,
+        is EditorCommand.DuplicateBlock,
         is EditorCommand.MergeBlock,
         is EditorCommand.SetBlockType,
         -> Diagnostic(DiagnosticCode.POLICY_REJECTED, "A single text surface does not support independent document blocks.")
@@ -395,6 +474,7 @@ private fun containsIdentifiedNode(node: RichTextNode, id: NodeId): Boolean =
 
 private fun inlineContentForInputRule(node: BlockNode): List<RichTextNode>? = when (node) {
     is ParagraphNode -> node.content
+    is ExtensionTextNode -> node.content
     is HeadingNode -> node.content
     is CodeBlockNode -> node.content
     is TodoNode -> node.content
@@ -411,21 +491,63 @@ private fun isSafeTextBoundary(text: String, offset: Int): Boolean =
         offset !in 1 until text.length ||
         !(text[offset - 1].isHighSurrogate() && text[offset].isLowSurrogate())
 
-private fun localSelection(snapshot: EditorSnapshot, id: NodeId): EditorTextRange {
-    val selection = snapshot.selection as? EditorSelection.Text ?: return EditorTextRange(0, 0)
-    val resolved = snapshot.document.resolveTextSelection(selection) ?: return EditorTextRange(0, 0)
-    val hosts = snapshot.document.textHosts()
-    val index = hosts.indexOfFirst { it.id == id }
-    val startIndex = hosts.indexOfFirst { it.id == resolved.start.parentId }
-    val endIndex = hosts.indexOfFirst { it.id == resolved.end.parentId }
-    if (index < 0 || startIndex < 0 || endIndex < 0) return EditorTextRange(0, 0)
-    return when {
-        startIndex == endIndex && index == startIndex -> EditorTextRange(resolved.start.offset, resolved.end.offset)
-        startIndex != endIndex && index in startIndex..endIndex -> EditorTextRange(
-            if (index == startIndex) resolved.start.offset else 0,
-            if (index == endIndex) resolved.end.offset else hosts[index].length,
-        )
-        else -> EditorTextRange(0, 0)
+private class HostSelectionProjection(
+    private val hosts: List<TextHost>,
+    private val selection: EditorSelection.Text?,
+) {
+    private val indexById: Map<NodeId, Int> = buildMap {
+        hosts.forEachIndexed { index, host -> if (host.id !in this) put(host.id, index) }
+    }
+    private val anchorIndex: Int = selection?.anchor?.parentId?.let(indexById::get) ?: -1
+    private val headIndex: Int = selection?.head?.parentId?.let(indexById::get) ?: -1
+    private val valid: Boolean = selection != null && anchorIndex >= 0 && headIndex >= 0 &&
+        isValidTextOffset(hosts[anchorIndex].text, selection.anchor.offset) &&
+        isValidTextOffset(hosts[headIndex].text, selection.head.offset)
+    private val startIndex: Int = minOf(anchorIndex, headIndex)
+    private val endIndex: Int = maxOf(anchorIndex, headIndex)
+    private val startOffset: Int = if (anchorIndex <= headIndex) selection?.anchor?.offset ?: 0 else selection?.head?.offset ?: 0
+    private val endOffset: Int = if (anchorIndex <= headIndex) selection?.head?.offset ?: 0 else selection?.anchor?.offset ?: 0
+    private val backward: Boolean = anchorIndex > headIndex ||
+        anchorIndex == headIndex && (selection?.anchor?.offset ?: 0) > (selection?.head?.offset ?: 0)
+
+    fun selection(index: Int): EditorTextRange {
+        if (!valid) return EditorTextRange(0, 0)
+        return when {
+            startIndex == endIndex && index == startIndex -> EditorTextRange(
+                minOf(startOffset, endOffset), maxOf(startOffset, endOffset), backward,
+            )
+            startIndex != endIndex && index in startIndex..endIndex -> EditorTextRange(
+                if (index == startIndex) startOffset else 0,
+                if (index == endIndex) endOffset else hosts[index].length,
+            )
+            else -> EditorTextRange(0, 0)
+        }
+    }
+}
+
+private fun isValidTextOffset(text: String, offset: Int): Boolean =
+    offset in 0..text.length && isSafeTextBoundary(text, offset)
+
+private fun visitTextHostNodes(node: RichTextNode, visit: (NodeId, List<RichTextNode>) -> Unit) {
+    when (node) {
+        is DocumentNode -> node.content.forEach { visitTextHostNodes(it, visit) }
+        is ParagraphNode -> visit(node.id, node.content)
+        is ExtensionTextNode -> visit(node.id, node.content)
+        is HeadingNode -> visit(node.id, node.content)
+        is CodeBlockNode -> visit(node.id, node.content)
+        is TodoNode -> visit(node.id, node.content)
+        is ToggleNode -> {
+            visit(node.id, node.content)
+            node.children.forEach { visitTextHostNodes(it, visit) }
+        }
+        is QuoteNode -> node.children.forEach { visitTextHostNodes(it, visit) }
+        is BulletListNode -> node.items.forEach { visitTextHostNodes(it, visit) }
+        is OrderedListNode -> node.items.forEach { visitTextHostNodes(it, visit) }
+        is ListItemNode -> node.content.forEach { visitTextHostNodes(it, visit) }
+        is TableNode -> node.rows.forEach { visitTextHostNodes(it, visit) }
+        is TableRow -> node.cells.forEach { visitTextHostNodes(it, visit) }
+        is TableCell -> node.blocks.forEach { visitTextHostNodes(it, visit) }
+        else -> Unit
     }
 }
 

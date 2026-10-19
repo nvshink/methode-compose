@@ -15,6 +15,7 @@ public fun RichTextDocument.textHosts(): List<TextHost> = textHosts(root)
 internal fun textHosts(node: RichTextNode): List<TextHost> = when (node) {
     is DocumentNode -> node.content.flatMap(::textHosts)
     is ParagraphNode -> listOf(TextHost(node.id, node.content))
+    is ExtensionTextNode -> listOf(TextHost(node.id, node.content))
     is HeadingNode -> listOf(TextHost(node.id, node.content))
     is CodeBlockNode -> listOf(TextHost(node.id, node.content))
     is TodoNode -> listOf(TextHost(node.id, node.content))

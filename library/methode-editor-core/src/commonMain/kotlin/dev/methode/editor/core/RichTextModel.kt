@@ -78,6 +78,14 @@ public interface IdentifiedNode : RichTextNode {
 
 public interface BlockNode : IdentifiedNode
 
+/** An opaque extension node whose original JSON envelope must be preserved. */
+public interface OpaqueNode : IdentifiedNode {
+    public val rawJson: String
+    public val kind: NodeKind
+    public val rawEnvelopeIsObject: Boolean
+        get() = rawJson.trim().let { it.length >= 2 && it.first() == '{' && it.last() == '}' }
+}
+
 /** A block whose visible content is made from other blocks. */
 public interface WrapperNode : BlockNode
 
@@ -198,6 +206,19 @@ public data class TextNode(
     override val type: TypeId get() = BuiltInTypes.text
 }
 
+public enum class ExtensionSplitPolicy { SAME_TYPE, PARAGRAPH, REJECT }
+public enum class ExtensionMergePolicy { SAME_TYPE, REJECT }
+
+/** A declared extension block whose inline content remains editable by core. */
+public data class ExtensionTextNode(
+    override val id: NodeId,
+    override val type: TypeId,
+    public val content: List<RichTextNode> = emptyList(),
+    public val attributes: Map<String, String> = emptyMap(),
+    public val splitPolicy: ExtensionSplitPolicy = ExtensionSplitPolicy.REJECT,
+    public val mergePolicy: ExtensionMergePolicy = ExtensionMergePolicy.REJECT,
+) : BlockNode
+
 /** An atomic inline entity. Its logical text length is one UTF-16 position. */
 public data class ChipNode(
     override val id: NodeId,
@@ -225,11 +246,17 @@ public data class ChipDefinition(
 public data class UnknownNode(
     override val id: NodeId,
     override val type: TypeId,
-    public val rawJson: String,
-    public val kind: NodeKind = NodeKind.BLOCK,
-) : IdentifiedNode {
-    public val rawEnvelopeIsObject: Boolean
-        get() = rawJson.trim().let { it.length >= 2 && it.first() == '{' && it.last() == '}' }
+    override val rawJson: String,
+    override val kind: NodeKind = NodeKind.BLOCK,
+) : OpaqueNode
+
+/** An opaque extension block. Keeping it a [BlockNode] preserves atom selection and placement. */
+public data class UnknownBlockNode(
+    override val id: NodeId,
+    override val type: TypeId,
+    override val rawJson: String,
+) : BlockNode, OpaqueNode {
+    override val kind: NodeKind get() = NodeKind.BLOCK
 }
 
 public sealed interface Mark {
@@ -686,7 +713,7 @@ public object SchemaValidator {
             nodeId = (node as? IdentifiedNode)?.id,
             type = node.type,
         )
-        if (node is UnknownNode) {
+        if (node is OpaqueNode) {
             if (!NAMESPACED_ID.matches(node.type.value)) diagnostics += Diagnostic(
                 DiagnosticCode.INVALID_TYPE_ID,
                 "Unknown extension type '${node.type}' must use the namespace:name form.",
@@ -758,7 +785,7 @@ public object SchemaValidator {
             )
         }
         val parentDefinition = parent?.let(schema.nodes::get)
-        if (node !is UnknownNode && parent != null &&
+        if (node !is OpaqueNode && parent != null &&
             (parentDefinition == null || parentDefinition.allowedChildren?.contains(node.type) == false)
         ) diagnostics += Diagnostic(
             DiagnosticCode.INVALID_CHILD,
@@ -772,6 +799,7 @@ public object SchemaValidator {
                 validateNode(child, node.type, "$path.content[$index]", depth + 1, schema, constraints, policy, ids, diagnostics)
             }
             is ParagraphNode -> validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
+            is ExtensionTextNode -> validateInlineContent(node.content, node, path, depth, schema, constraints, policy, ids, diagnostics)
             is HeadingNode -> {
                 if (node.level !in 1..6) diagnostics += Diagnostic(
                     DiagnosticCode.INVALID_HEADING_LEVEL,
@@ -873,7 +901,7 @@ public object SchemaValidator {
                 path,
                 nodeId = node.id,
             )
-            is UnknownNode -> Unit
+            is OpaqueNode -> Unit
             else -> Unit
         }
     }
@@ -890,7 +918,7 @@ public object SchemaValidator {
         diagnostics: MutableList<Diagnostic>,
     ) {
         content.forEachIndexed { index, child ->
-            if (child !is InlineNode && child !is UnknownNode) diagnostics += Diagnostic(
+            if (child !is InlineNode && !(child is OpaqueNode && child.kind == NodeKind.INLINE)) diagnostics += Diagnostic(
                 DiagnosticCode.INVALID_CHILD,
                 "Text containers may only contain inline nodes.",
                 "$path.content[$index]",
@@ -961,18 +989,59 @@ public object DocumentNormalizer {
     public fun normalize(
         document: RichTextDocument,
         schema: CompiledSchema = RichTextSchemas.compiled,
+        ensureTrailingParagraph: Boolean = true,
     ): NormalizationResult {
-        val normalizedRoot = normalizeDocumentNode(document.root)
+        val normalizedRoot = normalizeDocumentNode(document.root, document.id, schema, ensureTrailingParagraph)
         return NormalizationResult(document.copy(root = normalizedRoot))
     }
 
-    private fun normalizeDocumentNode(node: DocumentNode): DocumentNode = DocumentNode(
-        node.content.map(::normalizeNode),
-    )
+    private fun normalizeDocumentNode(
+        node: DocumentNode,
+        documentId: DocumentId?,
+        schema: CompiledSchema,
+        ensureTrailingParagraph: Boolean,
+    ): DocumentNode {
+        val content = node.content.map(::normalizeNode).toMutableList()
+        val lastBlock = content.lastOrNull() as? BlockNode
+        val rootAllowsParagraph = schema.nodes[BuiltInTypes.paragraph] != null &&
+            schema.nodes[schema.source.rootType]?.allowedChildren?.let { BuiltInTypes.paragraph in it } != false
+        if (rootAllowsParagraph && (content.isEmpty() ||
+                ensureTrailingParagraph && (lastBlock !is ParagraphNode || lastBlock.content.isNotEmpty()))) {
+            val usedIds = content.flatMapTo(mutableSetOf(), ::nodeIds)
+            val baseId = NodeId("${documentId?.value ?: "document"}-paragraph")
+            var paragraphId = baseId
+            var suffix = 1
+            while (!usedIds.add(paragraphId)) {
+                paragraphId = NodeId("${baseId.value}-$suffix")
+                suffix++
+            }
+            content += ParagraphNode(paragraphId)
+        }
+        return DocumentNode(content)
+    }
+
+    private fun nodeIds(node: RichTextNode): Set<NodeId> = when (node) {
+        is DocumentNode -> node.content.flatMapTo(mutableSetOf(), ::nodeIds)
+        is BulletListNode -> buildSet { add(node.id); node.items.forEach { addAll(nodeIds(it)) } }
+        is OrderedListNode -> buildSet { add(node.id); node.items.forEach { addAll(nodeIds(it)) } }
+        is ListItemNode -> buildSet { add(node.id); node.content.forEach { addAll(nodeIds(it)) } }
+        is ToggleNode -> buildSet {
+            add(node.id)
+            node.content.forEach { addAll(nodeIds(it)) }
+            node.children.forEach { addAll(nodeIds(it)) }
+        }
+        is QuoteNode -> buildSet { add(node.id); node.children.forEach { addAll(nodeIds(it)) } }
+        is TableNode -> buildSet { add(node.id); node.rows.forEach { addAll(nodeIds(it)) } }
+        is TableRow -> buildSet { node.cells.forEach { addAll(nodeIds(it)) } }
+        is TableCell -> buildSet { node.blocks.forEach { addAll(nodeIds(it)) } }
+        is IdentifiedNode -> setOf(node.id)
+        else -> emptySet()
+    }
 
     private fun normalizeNode(node: RichTextNode): RichTextNode = when (node) {
-        is DocumentNode -> normalizeDocumentNode(node)
+        is DocumentNode -> DocumentNode(node.content.map(::normalizeNode))
         is ParagraphNode -> node.copy(content = normalizeInlineContent(node.content))
+        is ExtensionTextNode -> node.copy(content = normalizeInlineContent(node.content))
         is HeadingNode -> node.copy(
             level = node.level.coerceIn(1, 6),
             content = normalizeInlineContent(node.content),
@@ -995,7 +1064,12 @@ public object DocumentNormalizer {
         )
         is ListItemNode -> node.copy(content = node.content.map(::normalizeNode))
         is TextNode -> normalizeText(node)
-        is UnknownNode -> node
+        is UnknownNode -> if (node.kind == NodeKind.BLOCK) {
+            UnknownBlockNode(node.id, node.type, node.rawJson)
+        } else {
+            node
+        }
+        is OpaqueNode -> node
         else -> node
     }
 
@@ -1063,8 +1137,9 @@ public fun RichTextDocument.validate(
     policy: DocumentPolicy = AllowAllPolicy,
 ): ValidationResult = SchemaValidator.validate(this, schema, constraints, policy)
 
-private fun textLength(node: RichTextNode): Int = when (node) {
+internal fun textLength(node: RichTextNode): Int = when (node) {
     is TextNode -> node.text.length
+    is ExtensionTextNode -> node.content.sumOf(::textLength)
     is ChipNode -> 1
     is DocumentNode -> node.content.sumOf(::textLength)
     is ParagraphNode -> node.content.sumOf(::textLength)
@@ -1080,6 +1155,6 @@ private fun textLength(node: RichTextNode): Int = when (node) {
     is BulletListNode -> node.items.sumOf(::textLength)
     is OrderedListNode -> node.items.sumOf(::textLength)
     is ListItemNode -> node.content.sumOf(::textLength)
-    is UnknownNode -> 0
+    is OpaqueNode -> 0
     else -> 0
 }

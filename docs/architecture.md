@@ -9,8 +9,9 @@ Methode Compose Editor состоит из pure Kotlin rich-text engine и дв�
 ```text
 Canonical document  immutable, portable, versioned
 Editor snapshot     selection, active marks, revision
-Editor text bridge  UI-neutral hosts, text input, composition, selection
-Compose view state  TextFieldState, focus, IME, viewport, menus
+Document address  block IDs, UTF-16 offsets, atomic node edges
+Document input    one active IME context and transient composition
+Compose view state  layout registry, viewport, menus, selection geometry
 Collaboration       presence, pending updates, sync status
 ```
 
@@ -20,7 +21,7 @@ Compose types не появляются в `methode-editor-core`. View state, ru
 
 ```text
 UI input/intent
-  → EditorTextController
+  → DocumentInputController / EditorTextController
   → command
   → capability/constraint/policy check
   → transaction
@@ -55,12 +56,12 @@ samples/
 ## 5. Dependency rules
 
 - `core` зависит только от KMP-safe libraries и не импортирует Compose, platform UI, formats или CRDT.
-- `compose` зависит от `core` и Compose Foundation/UI/Runtime; Material 3 не входит в base graph.
+- `compose` зависит от `core`, Compose Foundation/UI/Runtime и `format-json` для versioned internal clipboard payload; Material 3 не входит в base graph.
 - `format-*` зависят от core model/codec contracts, но не от Compose.
 - `collaboration-core` зависит от transaction contracts, но core не зависит от него.
 - `testing` предоставляет reusable contract suites без runtime dependency production artifacts.
 - sample может зависеть от Material 3 и всех демонстрируемых adapters.
-- deep imports, cycles и optional feature dependencies в `methode-editor-compose` запрещены.
+- deep imports, cycles и optional UI feature dependencies в `methode-editor-compose` запрещены. `format-json` остаётся обязательной implementation dependency только для внутреннего clipboard MIME.
 
 ## 6. Source-set layout
 
@@ -81,7 +82,8 @@ Platform source sets содержат только clipboard MIME, shortcuts, IM
 - `EditorSession`, immutable `EditorSnapshot`, commands, transactions и typed results;
 - selections/positions и `EditorChange.changedNodeIds`;
 - extension, format и collaboration contracts;
-- `EditorTextController`, `EditorTextRange`, `EditorTextHostState`;
+- `DocumentPoint`, `DocumentTextIndex`, `DocumentInputController`;
+- `EditorTextController`, `EditorTextRange`, `EditorTextHostState` for a single-host surface;
 - `MethodeEditorState`, `rememberMethodeEditorState` и `MethodeEditor`;
 - `MethodeBasicTextField` / `MethodeBasicTextFieldState` для одного logical surface;
 - `MethodeTextField` / `MethodeTextFieldState` для heterogeneous documents;
@@ -98,11 +100,12 @@ Platform source sets содержат только clipboard MIME, shortcuts, IM
 
 ## 8. Compose optimization contract
 
-- `EditorTextController` имеет одну подписку на `EditorSession`; UI подписывается на controller.
+- `EditorTextController` и `DocumentInputController` имеют по одной подписке на свой `EditorSession`; каждый surface подписывается только на свой controller.
 - `MethodeEditorState` имеет stable identity и является Compose adapter над controller.
+- `MethodeTextField` имеет один input backend на документ; block renderers не владеют focus, IME и selection.
 - Block state holders keyed by `NodeId`; unchanged holders сохраняют identity.
 - Lazy items используют stable keys и content types.
-- TextField composition не сбрасывается новым snapshot во время активного IME.
+- Composition принадлежит одному активному текстовому узлу и не сбрасывается новым snapshot во время активного IME.
 - Transaction result перечисляет changed node IDs; invalidation не сравнивает и не сериализует весь document.
 - Full JSON/plain-text projection не выполняется на input path.
 - Decorations и UI state обновляются независимо от canonical model.
@@ -112,7 +115,7 @@ Platform source sets содержат только clipboard MIME, shortcuts, IM
 
 Model extension и Compose renderer разделены. Pure extension объявляет schema contribution, commands, normalization, validation и codecs. Compose registry сопоставляет namespaced type ID с renderer/input behavior.
 
-`MethodeEditorExtensionSet` регистрирует renderer по `TypeId`; отсутствие renderer не ломает core и даёт atomic/fallback block. Внутренние input proxies могут быть множественными, но `MethodeTextField` визуально остаётся одним документным полем.
+`MethodeEditorExtensionSet` регистрирует renderer по `TypeId`; отсутствие renderer не ломает core и даёт atomic/fallback block. Редактируемый renderer обязан предоставлять геометрию текста и hit testing. Непрозрачный extension node остаётся атомарным. В документе существует ровно один platform input backend; он переживает смену активного блока.
 
 Одинаковые IDs или неоднозначная ownership завершают initialization ошибкой. Hooks выполняются в детерминированном порядке. Toolbar и visual design не входят в behavioral extension.
 

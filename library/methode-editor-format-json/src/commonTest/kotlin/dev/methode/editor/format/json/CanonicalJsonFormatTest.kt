@@ -6,6 +6,10 @@ import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.DocumentId
 import dev.methode.editor.core.DocumentNode
+import dev.methode.editor.core.ExtensionMark
+import dev.methode.editor.core.ExtensionMergePolicy
+import dev.methode.editor.core.ExtensionSplitPolicy
+import dev.methode.editor.core.ExtensionTextNode
 import dev.methode.editor.core.DiagnosticCode
 import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.Link
@@ -13,6 +17,12 @@ import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.ParagraphNode
 import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
+import dev.methode.editor.core.RichTextSchemas
+import dev.methode.editor.core.NodeDefinition
+import dev.methode.editor.core.NodeKind
+import dev.methode.editor.core.SchemaRef
+import dev.methode.editor.core.compile
+import dev.methode.editor.core.getOrThrow
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TableCell
 import dev.methode.editor.core.TableNode
@@ -21,6 +31,7 @@ import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.UnknownNode
+import dev.methode.editor.core.UnknownBlockNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -95,6 +106,44 @@ class CanonicalJsonFormatTest {
     }
 
     @Test
+    fun rekeysUnknownNodeEnvelopeWithoutDroppingOpaqueFields() {
+        val original = UnknownBlockNode(
+            id = NodeId("old-id"),
+            type = TypeId("vendor:callout"),
+            rawJson = "{\"type\":\"vendor:callout\",\"id\":\"old-id\",\"payload\":{\"tone\":\"info\"},\"vendorFlag\":true}",
+        )
+
+        val rekeyed = CanonicalJsonFormat.withUnknownNodeId(original, NodeId("new-id"))
+        assertEquals(NodeId("new-id"), rekeyed.id)
+        assertTrue(rekeyed.rawJson.contains("\"id\":\"new-id\""))
+        assertTrue(rekeyed.rawJson.contains("\"payload\":{\"tone\":\"info\"}"))
+        assertTrue(rekeyed.rawJson.contains("\"vendorFlag\":true"))
+        assertFalse(rekeyed.rawJson.contains("\"id\":\"old-id\""))
+
+        val document = RichTextDocument(id = DocumentId("doc"), root = DocumentNode(listOf(rekeyed)))
+        val decoded = CanonicalJsonFormat.decode(CanonicalJsonFormat.encode(document)).getOrThrow()
+        val roundTripped = decoded.blocks.single() as UnknownBlockNode
+        assertEquals(NodeId("new-id"), roundTripped.id)
+        assertTrue(roundTripped.rawJson.contains("\"payload\":{\"tone\":\"info\"}"))
+        assertTrue(roundTripped.rawJson.contains("\"vendorFlag\":true"))
+
+        // Cloning code may update the typed model id without touching opaque raw JSON.
+        // Encoding must still emit the model identity and preserve the vendor payload.
+        val clonedWithoutCodecHelper = original.copy(id = NodeId("clone-id"))
+        val clonedDocument = RichTextDocument(
+            id = DocumentId("doc-clone"),
+            root = DocumentNode(listOf(clonedWithoutCodecHelper)),
+        )
+        val clonedOutput = CanonicalJsonFormat.encode(clonedDocument)
+        val clonedRoundTrip = CanonicalJsonFormat.decode(clonedOutput).getOrThrow().blocks.single() as UnknownBlockNode
+        assertEquals(NodeId("clone-id"), clonedRoundTrip.id)
+        assertTrue(clonedOutput.contains("\"id\":\"clone-id\""))
+        assertTrue(clonedRoundTrip.rawJson.contains("\"payload\":{"))
+        assertTrue(clonedRoundTrip.rawJson.contains("\"vendorFlag\":true"))
+        assertFalse(clonedOutput.contains("\"id\":\"old-id\""))
+    }
+
+    @Test
     fun roundTripsCodeBlocksAndChips() {
         val document = RichTextDocument(
             DocumentId("doc"),
@@ -135,6 +184,57 @@ class CanonicalJsonFormatTest {
         val decoded = CanonicalJsonFormat.decode(encoded)
         assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
         assertEquals(document, decoded.getOrThrow())
+    }
+
+    @Test
+    fun roundTripsSchemaDeclaredEditableExtensionNodeAndMark() {
+        val extensionType = TypeId("app:callout")
+        val extensionMarkType = TypeId("app:highlight")
+        val base = RichTextSchemas.richText
+        val schema = base.copy(
+            ref = SchemaRef("app:documents", 4),
+            nodes = base.nodes.map { definition ->
+                if (definition.type == TypeId("core:doc")) {
+                    definition.copy(allowedChildren = definition.allowedChildren.orEmpty() + extensionType)
+                } else definition
+            } + NodeDefinition(extensionType, NodeKind.BLOCK, setOf(TypeId("core:text"), TypeId("core:chip"))),
+            marks = base.marks + dev.methode.editor.core.MarkDefinition(extensionMarkType),
+        ).compile().getOrThrow()
+        val document = RichTextDocument(
+            id = DocumentId("custom"),
+            schema = schema.ref,
+            root = DocumentNode(listOf(
+                ExtensionTextNode(
+                    id = NodeId("callout"),
+                    type = extensionType,
+                    content = listOf(TextNode("Careful", listOf(ExtensionMark(extensionMarkType, mapOf("tone" to "warm"))))),
+                    attributes = mapOf("z" to "last", "a" to "first"),
+                    splitPolicy = ExtensionSplitPolicy.PARAGRAPH,
+                    mergePolicy = ExtensionMergePolicy.REJECT,
+                ),
+            )),
+        )
+
+        val encoded = CanonicalJsonFormat.encode(document, schema = schema)
+        assertTrue(encoded.contains("\"editorRole\":\"text-block\""))
+        assertTrue(encoded.contains("\"attributes\":{\"a\":\"first\",\"z\":\"last\"}"))
+        val decoded = CanonicalJsonFormat.decode(encoded, schema = schema)
+        assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
+        assertEquals(document, decoded.getOrThrow())
+        assertEquals(encoded, CanonicalJsonFormat.encode(decoded.getOrThrow(), schema = schema))
+    }
+
+    @Test
+    fun rejectsExtensionTextWithoutDeclaredSchema() {
+        val source = "{" +
+            "\"format\":\"methode-compose-editor\",\"formatVersion\":1," +
+            "\"schema\":\"methode:rich-text\",\"schemaVersion\":2,\"documentId\":\"doc\"," +
+            "\"root\":{\"type\":\"core:doc\",\"content\":[" +
+            "{\"type\":\"app:callout\",\"id\":\"x\",\"editorRole\":\"text-block\",\"content\":[{\"type\":\"core:text\",\"text\":\"hi\"}]}]}}"
+        val unknownSchema = CanonicalJsonFormat.decode(source)
+        assertFalse(unknownSchema.isSuccess)
+        assertTrue(unknownSchema.diagnostics.any { it.code == DiagnosticCode.UNKNOWN_NODE_TYPE })
+
     }
 
     @Test

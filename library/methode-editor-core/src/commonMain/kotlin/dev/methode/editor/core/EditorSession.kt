@@ -26,6 +26,8 @@ public typealias MarkType = TypeId
 
 public sealed interface EditorSelection {
     public data class Text(public val anchor: TextPosition, public val head: TextPosition) : EditorSelection
+    /** Selection in the unified document projection, including atomic blocks. */
+    public data class Range(public val anchor: DocumentPoint, public val head: DocumentPoint) : EditorSelection
     public data class Node(public val nodeId: NodeId) : EditorSelection
     public data class Blocks(public val blockIds: List<NodeId>) : EditorSelection
     public data object All : EditorSelection
@@ -89,6 +91,13 @@ public typealias Subscription = EditorSubscription
 
 /** Commands are values: applying one never mutates the input document. */
 public sealed interface EditorCommand {
+    /** Applies several document mutations as one validated transaction/history entry. */
+    public data class Atomic(
+        public val commands: List<EditorCommand>,
+        /** Optional directed selection in the resulting document, committed with its mutations. */
+        public val finalSelection: EditorSelection? = null,
+    ) : EditorCommand
+
     public data class InsertText(
         public val text: String,
         public val position: TextPosition? = null,
@@ -125,6 +134,19 @@ public sealed interface EditorCommand {
         )
     }
 
+    /** Replaces a document range, including atomic nodes. A newline splits blocks. */
+    public data class ReplaceDocumentRange(
+        public val text: String,
+        public val from: DocumentPoint? = null,
+        public val to: DocumentPoint? = null,
+        public val marks: List<Mark>? = null,
+    ) : EditorCommand
+
+    public data class DeleteDocumentRange(
+        public val from: DocumentPoint? = null,
+        public val to: DocumentPoint? = null,
+    ) : EditorCommand
+
     public data class SplitBlock(
         public val blockId: NodeId,
         public val offset: Int? = null,
@@ -143,9 +165,23 @@ public sealed interface EditorCommand {
     public data class InsertBlock(
         public val block: BlockNode,
         public val index: Int = Int.MAX_VALUE,
+        public val parentId: NodeId? = null,
+    ) : EditorCommand
+
+    /** Moves one block into the document or into a block container. */
+    public data class MoveBlock(
+        public val blockId: NodeId,
+        public val parentId: NodeId? = null,
+        public val index: Int = Int.MAX_VALUE,
     ) : EditorCommand
 
     public data class DeleteBlock(public val blockId: NodeId) : EditorCommand
+
+    /** Duplicates one block next to its current location. */
+    public data class DuplicateBlock(
+        public val blockId: NodeId,
+        public val newBlockId: NodeId = NodeId("${blockId.value}-copy"),
+    ) : EditorCommand
 
     public data class InsertTableRow(
         public val tableId: NodeId,
@@ -191,7 +227,7 @@ public sealed interface EditorCommand {
 
     public data class ToggleMark(
         public val mark: Mark,
-        public val selection: EditorSelection.Text? = null,
+        public val selection: EditorSelection? = null,
     ) : EditorCommand {
         public constructor(type: MarkType) : this(markForType(type) ?: markForTypeOrExtension(type))
     }
@@ -199,10 +235,10 @@ public sealed interface EditorCommand {
     public data class SetLink(
         public val href: String,
         public val title: String? = null,
-        public val selection: EditorSelection.Text? = null,
+        public val selection: EditorSelection? = null,
     ) : EditorCommand
 
-    public data class RemoveLink(public val selection: EditorSelection.Text? = null) : EditorCommand
+    public data class RemoveLink(public val selection: EditorSelection? = null) : EditorCommand
 
     public data class SetHeadingLevel(
         public val blockId: NodeId,
@@ -260,6 +296,7 @@ public class EditorSession private constructor(
     private var historyGroup: HistoryGroup? = null
 
     public val snapshot: EditorSnapshot get() = current
+    public val compiledSchema: CompiledSchema get() = schema
     public val isClosed: Boolean get() = closed
     public val isEditable: Boolean get() = capabilities.editable
     public val canUndo: Boolean get() = capabilities.canUndo && undoStack.isNotEmpty()
@@ -326,7 +363,10 @@ public class EditorSession private constructor(
     private fun setSelection(command: EditorCommand.SetSelection, origin: TransactionOrigin): DispatchResult {
         val diagnostic = validateSelection(current.document, command.selection)
         if (diagnostic != null) return rejected(command, diagnostic, origin)
-        if (selectionEquivalent(command.selection, current.selection)) return applied(
+        // Keep the user's directed anchor/head. Commands that need atomic table
+        // semantics call normalizeDocumentSelection at the point of use.
+        val selection = command.selection
+        if (selectionEquivalent(selection, current.selection)) return applied(
             command,
             current,
             emptySet(),
@@ -336,10 +376,14 @@ public class EditorSession private constructor(
         )
         historyGroup = null
         val next = current.copy(
-            selection = command.selection,
-            activeMarks = (command.selection as? EditorSelection.Text)?.let {
-                activeMarksForSelection(current.document, it, current.activeMarks)
-            } ?: current.activeMarks,
+            selection = selection,
+            activeMarks = when (selection) {
+                is EditorSelection.Text -> activeMarksForSelection(current.document, selection, current.activeMarks)
+                is EditorSelection.Range -> resolveDocumentTextRange(current.document, selection)?.let {
+                    activeMarksForTextRange(current.document, it, current.activeMarks)
+                } ?: current.activeMarks
+                else -> current.activeMarks
+            },
             revision = current.revision + 1,
         )
         return commit(command, next, emptySet(), history = false, origin = origin)
@@ -359,14 +403,31 @@ public class EditorSession private constructor(
         val result = applyCommand(before, command)
         if (result is ApplyResult.Rejected) return rejected(command, result.diagnostic, origin)
 
-        val fastTextEdit = canUseFastTextEditPath(command, result, before) &&
+        val fastTextEditCandidate = (canUseFastTextEditPath(command, result, before) ||
+            canUseFastDocumentTextEditPath(command, result, before, schema)) &&
             schema === RichTextSchemas.compiled &&
             constraints == EditorConstraints() &&
             policy === AllowAllPolicy
+        val fastTextEditDelta = if (fastTextEditCandidate) fastTextEditCharacterDelta(command, before) else null
+        val fastTextEdit = fastTextEditCandidate && fastTextEditDelta != null
+        if (fastTextEdit) {
+            val resultingCharacters = textLength(before.document.root).toLong() + fastTextEditDelta!!
+            if (resultingCharacters > constraints.maxCharacters) return rejected(
+                command,
+                Diagnostic(
+                    DiagnosticCode.MAX_CHARACTERS,
+                    "Document exceeds the maximum character count.",
+                    "root",
+                ),
+                origin,
+            )
+        }
         // The session invariant has already validated the previous snapshot. For a
         // default-schema single-host text edit, the command only changes that host;
         // constrained/custom-schema edits keep the full validation path below.
-        val normalized = if (fastTextEdit) result.document else DocumentNormalizer.normalize(result.document, schema).document
+        val normalized = if (fastTextEdit) result.document else DocumentNormalizer.normalize(
+            result.document, schema, ensureTrailingParagraph = false,
+        ).document
         val validation = if (fastTextEdit) {
             ValidationResult(emptyList())
         } else {
@@ -479,7 +540,7 @@ public class EditorSession private constructor(
         ) return snapshot
         val result = applyCommand(snapshot, remoteCommand)
         if (result is ApplyResult.Rejected) return snapshot
-        val normalized = DocumentNormalizer.normalize(result.document, schema).document
+        val normalized = DocumentNormalizer.normalize(result.document, schema, ensureTrailingParagraph = false).document
         if (!SchemaValidator.validate(normalized, schema, constraints, policy).isValid) return snapshot
         val mapped = mapSelection(snapshot.selection, snapshot.document, normalized)
         return snapshot.copy(document = normalized, selection = mapped.selection)
@@ -510,7 +571,9 @@ public class EditorSession private constructor(
             activeMarks: Set<MarkType> = emptySet(),
             capabilities: EditorCapabilities = EditorCapabilities(),
         ): EditorSession {
-            val normalized = DocumentNormalizer.normalize(document, schema).document
+            // Editor snapshots retain only author content; a synthetic trailing
+            // paragraph is an optional normalization affordance, not document data.
+            val normalized = DocumentNormalizer.normalize(document, schema, ensureTrailingParagraph = false).document
             val validation = SchemaValidator.validate(normalized, schema, constraints, policy)
             check(validation.isValid) { validation.diagnostics.joinToString { it.message } }
             check(validateSelection(normalized, selection) == null) { "Initial selection is invalid." }
@@ -595,14 +658,21 @@ private sealed interface ApplyResult {
 }
 
 private fun applyCommand(snapshot: EditorSnapshot, command: EditorCommand): ApplyResult = when (command) {
+    is EditorCommand.Atomic -> applyAtomic(snapshot, command)
     is EditorCommand.InsertText -> insertText(snapshot, command)
     is EditorCommand.ReplaceText -> replaceText(snapshot, command)
     is EditorCommand.ReplaceInlineContent -> replaceInlineContent(snapshot, command)
     is EditorCommand.DeleteText -> deleteText(snapshot, command)
+    is EditorCommand.ReplaceDocumentRange -> replaceDocumentRange(snapshot, command)
+    is EditorCommand.DeleteDocumentRange -> replaceDocumentRange(
+        snapshot, EditorCommand.ReplaceDocumentRange("", command.from, command.to),
+    )
     is EditorCommand.SplitBlock -> splitBlock(snapshot, command)
     is EditorCommand.MergeBlock -> mergeBlock(snapshot, command)
     is EditorCommand.InsertBlock -> insertBlock(snapshot, command)
+    is EditorCommand.MoveBlock -> moveBlock(snapshot, command)
     is EditorCommand.DeleteBlock -> deleteBlock(snapshot, command)
+    is EditorCommand.DuplicateBlock -> duplicateBlock(snapshot, command)
     is EditorCommand.InsertTableRow -> insertTableRow(snapshot, command)
     is EditorCommand.DeleteTableRow -> deleteTableRow(snapshot, command)
     is EditorCommand.InsertTableColumn -> insertTableColumn(snapshot, command)
@@ -624,8 +694,67 @@ private fun applyCommand(snapshot: EditorSnapshot, command: EditorCommand): Appl
         ApplyResult.Rejected(Diagnostic(DiagnosticCode.POLICY_REJECTED, "Command is handled by the session."))
 }
 
+private fun applyAtomic(snapshot: EditorSnapshot, command: EditorCommand.Atomic): ApplyResult {
+    if (command.commands.isEmpty()) return reject("Atomic command batch cannot be empty.")
+    var working = snapshot
+    val changed = linkedSetOf<NodeId>()
+    command.commands.forEach { nested ->
+        when (nested) {
+            is EditorCommand.Atomic,
+            is EditorCommand.SetSelection,
+            EditorCommand.Undo,
+            EditorCommand.Redo,
+            -> return reject("Atomic batches cannot contain nested, selection-only, undo, or redo commands.")
+            else -> Unit
+        }
+        when (val result = applyCommand(working, nested)) {
+            is ApplyResult.Rejected -> return result
+            is ApplyResult.Success -> {
+                working = working.copy(
+                    document = result.document,
+                    selection = result.selection,
+                    activeMarks = result.activeMarks,
+                )
+                changed += result.changedNodeIds
+            }
+        }
+    }
+    command.finalSelection?.let { selection ->
+        validateSelection(working.document, selection)?.let { return reject(it) }
+        working = working.copy(
+            selection = selection,
+            activeMarks = when (selection) {
+                is EditorSelection.Text -> activeMarksForSelection(working.document, selection, working.activeMarks)
+                is EditorSelection.Range -> resolveDocumentTextRange(working.document, selection)?.let {
+                    activeMarksForTextRange(working.document, it, working.activeMarks)
+                } ?: working.activeMarks
+                else -> working.activeMarks
+            },
+        )
+    }
+    return ApplyResult.Success(working.document, working.selection, working.activeMarks, changed)
+}
+
 private fun insertText(snapshot: EditorSnapshot, command: EditorCommand.InsertText): ApplyResult {
     if (command.text.isEmpty()) return ApplyResult.Success(snapshot.document, snapshot.selection, snapshot.activeMarks)
+    if (!isWellFormedUtf16(command.text)) return reject("Inserted text contains an unpaired surrogate.")
+    if (command.position == null && snapshot.selection is EditorSelection.Range) {
+        val range = snapshot.selection
+        return replaceDocumentRange(snapshot, EditorCommand.ReplaceDocumentRange(
+            command.text, range.anchor, range.head, command.marks,
+        ))
+    }
+    if ('\n' in command.text) {
+        val localSelection = command.position?.let { EditorSelection.Text(it, it) }
+            ?: snapshot.selection as? EditorSelection.Text
+            ?: return reject("Insert text requires a text selection.")
+        return replaceDocumentRange(snapshot, EditorCommand.ReplaceDocumentRange(
+            command.text,
+            DocumentPoint.Text(localSelection.anchor.parentId, localSelection.anchor.offset),
+            DocumentPoint.Text(localSelection.head.parentId, localSelection.head.offset),
+            command.marks,
+        ))
+    }
     val selection = command.position?.let { EditorSelection.Text(it, it) }
         ?: (snapshot.selection as? EditorSelection.Text)
         ?: return reject("Insert text requires a text selection.")
@@ -639,6 +768,12 @@ private fun insertText(snapshot: EditorSnapshot, command: EditorCommand.InsertTe
 
 private fun replaceText(snapshot: EditorSnapshot, command: EditorCommand.ReplaceText): ApplyResult {
     if ((command.from == null) != (command.to == null)) return reject("Replace range must contain both endpoints.")
+    if (command.from == null && snapshot.selection is EditorSelection.Range) {
+        val range = snapshot.selection
+        return replaceDocumentRange(snapshot, EditorCommand.ReplaceDocumentRange(
+            command.text, range.anchor, range.head, command.marks,
+        ))
+    }
     val selection = if (command.from != null && command.to != null) {
         EditorSelection.Text(command.from, command.to)
     } else snapshot.selection as? EditorSelection.Text
@@ -650,7 +785,7 @@ private fun replaceText(snapshot: EditorSnapshot, command: EditorCommand.Replace
     val caret = TextPosition(range.start.parentId, range.start.offset + command.text.length)
     return ApplyResult.Success(
         document = document,
-        selection = EditorSelection.Text(caret, caret),
+        selection = caretSelectionLike(snapshot.selection, caret),
         activeMarks = marks.map(Mark::type).toSet(),
         changedNodeIds = setOf(range.start.parentId, range.end.parentId),
     )
@@ -685,6 +820,10 @@ private fun replaceInlineContent(snapshot: EditorSnapshot, command: EditorComman
 
 private fun deleteText(snapshot: EditorSnapshot, command: EditorCommand.DeleteText): ApplyResult {
     if ((command.from == null) != (command.to == null)) return reject("Delete range must contain both endpoints.")
+    if (command.from == null && snapshot.selection is EditorSelection.Range) {
+        val range = snapshot.selection
+        return replaceDocumentRange(snapshot, EditorCommand.ReplaceDocumentRange("", range.anchor, range.head))
+    }
     val selection = if (command.from != null && command.to != null) {
         EditorSelection.Text(command.from, command.to)
     } else snapshot.selection as? EditorSelection.Text
@@ -700,13 +839,306 @@ private fun deleteText(snapshot: EditorSnapshot, command: EditorCommand.DeleteTe
     return ApplyResult.Success(document, EditorSelection.Text(caret, caret), emptySet(), setOf(range.start.parentId, range.end.parentId))
 }
 
+private fun documentIndexForPoints(
+    document: RichTextDocument,
+    first: DocumentPoint,
+    second: DocumentPoint,
+): DocumentTextIndex {
+    fun table(point: DocumentPoint): NodeId? = when (point) {
+        is DocumentPoint.Text -> tableCellLocation(document.root, point.blockId)?.tableId
+        is DocumentPoint.NodeBoundary -> null
+    }
+    val firstTable = table(first)
+    val secondTable = table(second)
+    return DocumentTextIndex(document, if (firstTable == secondTable) firstTable else null)
+}
+
+/** Projects table cell points onto table edges when a range crosses table boundaries. */
+public fun normalizeDocumentSelection(
+    document: RichTextDocument,
+    selection: EditorSelection.Range,
+): EditorSelection.Range? = normalizedDocumentRange(document, selection.anchor, selection.head)
+    ?.let { EditorSelection.Range(it.first, it.second) }
+
+/** Result of a pure document-range preview, including the canonical resulting caret. */
+public data class DocumentReplacementPreview(
+    public val document: RichTextDocument,
+    public val selection: EditorSelection,
+)
+
+/**
+ * Computes the document a transient IME replacement would produce without
+ * changing a session, its selection, or its history.
+ */
+public fun previewReplaceDocumentRange(
+    document: RichTextDocument,
+    text: String,
+    from: DocumentPoint,
+    to: DocumentPoint,
+    activeMarks: Set<MarkType> = emptySet(),
+): RichTextDocument? = previewReplaceDocumentRangeState(document, text, from, to, activeMarks)?.document
+
+/** Computes a pure range preview with its canonical resulting selection/caret. */
+public fun previewReplaceDocumentRangeState(
+    document: RichTextDocument,
+    text: String,
+    from: DocumentPoint,
+    to: DocumentPoint,
+    activeMarks: Set<MarkType> = emptySet(),
+): DocumentReplacementPreview? {
+    val selection = EditorSelection.Range(from, to)
+    if (validateSelection(document, selection) != null) return null
+    return when (val result = applyCommand(
+        EditorSnapshot(document, selection, activeMarks),
+        EditorCommand.ReplaceDocumentRange(text, from, to),
+    )) {
+        is ApplyResult.Success -> DocumentReplacementPreview(result.document, result.selection)
+        is ApplyResult.Rejected -> null
+    }
+}
+
+private fun documentIndexForPoint(document: RichTextDocument, point: DocumentPoint): DocumentTextIndex? {
+    val tableId = (point as? DocumentPoint.Text)?.let { tableCellLocation(document.root, it.blockId)?.tableId }
+    val index = DocumentTextIndex(document, tableId)
+    return index.takeIf { it.contains(point) }
+}
+
+private fun normalizedDocumentRange(
+    document: RichTextDocument,
+    first: DocumentPoint,
+    second: DocumentPoint,
+): Pair<DocumentPoint, DocumentPoint>? {
+    val index = documentIndexForPoints(document, first, second)
+    if (index.insideTable != null || index.contains(first) && index.contains(second)) return first to second
+    fun tableId(point: DocumentPoint): NodeId? = when (point) {
+        is DocumentPoint.Text -> tableCellLocation(document.root, point.blockId)?.tableId
+        is DocumentPoint.NodeBoundary -> null
+    }
+    val firstTable = tableId(first)
+    val secondTable = tableId(second)
+    val firstProxy = firstTable?.let { index.globalOffset(DocumentPoint.NodeBoundary(it, DocumentPoint.Edge.BEFORE)) }
+        ?: index.globalOffset(first) ?: return null
+    val secondProxy = secondTable?.let { index.globalOffset(DocumentPoint.NodeBoundary(it, DocumentPoint.Edge.BEFORE)) }
+        ?: index.globalOffset(second) ?: return null
+    val firstIsStart = firstProxy <= secondProxy
+    fun project(point: DocumentPoint, table: NodeId?, isStart: Boolean): DocumentPoint =
+        if (table == null) point else DocumentPoint.NodeBoundary(
+            table, if (isStart) DocumentPoint.Edge.BEFORE else DocumentPoint.Edge.AFTER,
+        )
+    return project(first, firstTable, firstIsStart) to project(second, secondTable, !firstIsStart)
+}
+
+private fun replaceDocumentRange(
+    snapshot: EditorSnapshot,
+    command: EditorCommand.ReplaceDocumentRange,
+): ApplyResult {
+    if ((command.from == null) != (command.to == null)) return reject("Document range requires both endpoints.")
+    if (!isWellFormedUtf16(command.text)) return reject("Inserted text contains an unpaired surrogate.")
+    val requestedSelection = if (command.from != null && command.to != null) {
+        EditorSelection.Range(command.from, command.to)
+    } else snapshot.selection as? EditorSelection.Range
+        ?: return reject("Document replacement requires a document range.")
+    replaceRootTextHostRange(snapshot, command, requestedSelection)?.let { return it }
+    validateSelection(snapshot.document, requestedSelection)?.let { return reject(it) }
+    val normalizedPoints = normalizedDocumentRange(snapshot.document, requestedSelection.anchor, requestedSelection.head)
+        ?: return reject("Document range does not resolve.")
+    val selection = EditorSelection.Range(normalizedPoints.first, normalizedPoints.second)
+    val index = documentIndexForPoints(snapshot.document, selection.anchor, selection.head)
+    val anchorOffset = index.globalOffset(selection.anchor) ?: return reject("Range anchor was not found.")
+    val headOffset = index.globalOffset(selection.head) ?: return reject("Range head was not found.")
+    val start = if (anchorOffset <= headOffset) selection.anchor else selection.head
+    val end = if (anchorOffset <= headOffset) selection.head else selection.anchor
+    val startOffset = minOf(anchorOffset, headOffset)
+    val endOffset = maxOf(anchorOffset, headOffset)
+    val atomIds = index.atomsBetween(start, end)
+    val startText = when (start) {
+        is DocumentPoint.Text -> start
+        is DocumentPoint.NodeBoundary -> index.textPointAtOrAfter(startOffset)
+    }
+    val endText = when (end) {
+        is DocumentPoint.Text -> end
+        is DocumentPoint.NodeBoundary -> index.textPointAtOrBefore(endOffset)
+    }
+    val textRange = if (startText != null && endText != null &&
+        (index.compare(startText, endText) ?: 1) <= 0
+    ) {
+        val byId = snapshot.document.textHosts().associateBy(TextHost::id)
+        TextRange(
+            TextPosition(startText.blockId, startText.offset),
+            TextPosition(endText.blockId, endText.offset),
+            index.textPoints().mapNotNull { byId[it.blockId] },
+        )
+    } else null
+
+    val codeBlockInlineNewline = textRange?.let { range ->
+        range.start.parentId == range.end.parentId &&
+            findNode(snapshot.document.root, range.start.parentId) is CodeBlockNode
+    } == true
+    val lines = if (codeBlockInlineNewline) listOf(command.text) else command.text.split('\n')
+    var document = snapshot.document
+    var caret: TextPosition? = null
+    val changed = linkedSetOf<NodeId>()
+    val insertionMarks = command.marks ?: snapshot.activeMarks.mapNotNull(::markForType)
+    if (textRange != null) {
+        document = replaceRange(document, textRange, lines.first(), insertionMarks)
+        changed += textRange.start.parentId
+        changed += textRange.end.parentId
+        caret = TextPosition(textRange.start.parentId, textRange.start.offset + lines.first().length)
+    }
+    atomIds.forEach { id ->
+        val deleted = deleteBlock(snapshot.copy(document = document), EditorCommand.DeleteBlock(id))
+        if (deleted !is ApplyResult.Success) return reject("Selected atomic node could not be removed.", id)
+        document = deleted.document
+        changed += id
+    }
+    if (textRange == null && command.text.isNotEmpty()) {
+        val rootInsertion = rootAtomicInsertionIndex(snapshot.document, requestedSelection, atomIds)
+        if (rootInsertion != null) {
+            val (insertionIndex, baseId) = rootInsertion
+            val id = uniqueNodeId(document, NodeId("${baseId.value}-paragraph"))
+            val paragraph = ParagraphNode(
+                id,
+                if (lines.first().isEmpty()) emptyList() else listOf(TextNode(lines.first(), insertionMarks)),
+            )
+            document = document.copy(root = DocumentNode(document.root.content.toMutableList().apply {
+                add(insertionIndex.coerceIn(0, size), paragraph)
+            }))
+            caret = TextPosition(id, lines.first().length)
+            changed += id
+        } else {
+            val point = index.textPointAtOrBefore(startOffset)
+                ?: index.textPointAtOrAfter(endOffset)
+            if (point == null) {
+            val id = uniqueNodeId(document, NodeId("${document.id.value}-paragraph"))
+            document = document.copy(root = DocumentNode(document.root.content + ParagraphNode(id, listOf(TextNode(lines.first())))))
+            caret = TextPosition(id, lines.first().length)
+            changed += id
+            } else {
+                val position = TextPosition(point.blockId, point.offset)
+                val insertion = resolveRange(document, EditorSelection.Text(position, position))
+                    ?: return reject("Insertion host was not found.")
+                document = replaceRange(document, insertion, lines.first(), insertionMarks)
+                caret = position.copy(offset = position.offset + lines.first().length)
+                changed += point.blockId
+            }
+        }
+    }
+    // A selected separator between sibling text blocks joins those blocks.
+    if (textRange != null && textRange.start.parentId != textRange.end.parentId && index.insideTable == null) {
+        val middleIds = textRange.hosts.dropWhile { it.id != textRange.start.parentId }
+            .drop(1).takeWhile { it.id != textRange.end.parentId }.map(TextHost::id)
+        middleIds.forEach { id ->
+            val deleted = deleteBlock(snapshot.copy(document = document), EditorCommand.DeleteBlock(id))
+            if (deleted !is ApplyResult.Success) return reject("Selected text block could not be removed.", id)
+            document = deleted.document
+            changed += id
+        }
+        document = mergeAdjacentTextBlocks(document, textRange.start.parentId, textRange.end.parentId)
+            ?: return reject("Selected blocks cannot be joined in their current container.")
+    }
+    if (lines.size > 1) {
+        var currentCaret = caret ?: return reject("A newline requires an editable text block.")
+        lines.drop(1).forEach { line ->
+            val nextId = uniqueNodeId(document, NodeId("${currentCaret.parentId.value}-split"))
+            val split = splitBlock(snapshot.copy(document = document), EditorCommand.SplitBlock(
+                currentCaret.parentId, currentCaret.offset, nextId,
+            )) as? ApplyResult.Success ?: return reject("Could not split the text block.")
+            document = split.document
+            changed += split.changedNodeIds
+            currentCaret = TextPosition(nextId, 0)
+            if (line.isNotEmpty()) {
+                val range = resolveRange(document, EditorSelection.Text(currentCaret, currentCaret))
+                    ?: return reject("New text block was not found.")
+                document = replaceRange(document, range, line, emptyList())
+                currentCaret = currentCaret.copy(offset = line.length)
+            }
+        }
+        caret = currentCaret
+    }
+    val finalPoint = caret?.let { DocumentPoint.Text(it.parentId, it.offset) }
+        ?: index.nearestTextPoint(startOffset)
+        ?: index.firstTextPoint()
+    val finalSelection = finalPoint?.let { EditorSelection.Range(it, it) } ?: EditorSelection.All
+    return ApplyResult.Success(document, finalSelection, snapshot.activeMarks, changed)
+}
+
+private fun rootAtomicInsertionIndex(
+    document: RichTextDocument,
+    selection: EditorSelection.Range,
+    atomIds: List<NodeId>,
+): Pair<Int, NodeId>? {
+    val children = document.root.content
+    fun rootAtomIndex(id: NodeId): Int = children.indexOfFirst { node ->
+        (node as? IdentifiedNode)?.id == id && when (node) {
+            is DividerNode, is TableNode -> true
+            is OpaqueNode -> node.kind == NodeKind.BLOCK
+            else -> false
+        }
+    }
+    val selectedAtom = atomIds.mapNotNull { id ->
+        rootAtomIndex(id).takeIf { it >= 0 }?.let { it to id }
+    }.minByOrNull { it.first }
+    if (selectedAtom != null) return selectedAtom
+    if (selection.anchor != selection.head) return null
+    val point = selection.anchor as? DocumentPoint.NodeBoundary ?: return null
+    val index = rootAtomIndex(point.nodeId)
+    if (index < 0) return null
+    return (index + if (point.edge == DocumentPoint.Edge.AFTER) 1 else 0) to point.nodeId
+}
+
+/** Fast local replacement for a visible top-level text host; full validation still runs in edit(). */
+private fun replaceRootTextHostRange(
+    snapshot: EditorSnapshot,
+    command: EditorCommand.ReplaceDocumentRange,
+    selection: EditorSelection.Range,
+): ApplyResult? {
+    val anchor = selection.anchor as? DocumentPoint.Text ?: return null
+    val head = selection.head as? DocumentPoint.Text ?: return null
+    if (anchor.blockId != head.blockId) return null
+    val directIndex = snapshot.document.root.content.indexOfFirst {
+        (it as? IdentifiedNode)?.id == anchor.blockId
+    }
+    val block = snapshot.document.root.content.getOrNull(directIndex) as? BlockNode ?: return null
+    val content = inlineContent(block) ?: return null
+    val value = inlineText(content)
+    if (anchor.offset !in 0..value.length || head.offset !in 0..value.length ||
+        !isTextBoundary(value, anchor.offset) || !isTextBoundary(value, head.offset)
+    ) return null
+    if ('\n' in command.text && block !is CodeBlockNode) return null
+    val (start, end) = if (anchor.offset <= head.offset) anchor.offset to head.offset else head.offset to anchor.offset
+    val range = TextRange(
+        TextPosition(block.id, start), TextPosition(block.id, end),
+        listOf(TextHost(block.id, content)),
+    )
+    val marks = command.marks ?: snapshot.activeMarks.mapNotNull(::markForType)
+    val updated = replaceRange(snapshot.document, range, command.text, marks)
+    val caret = DocumentPoint.Text(block.id, start + command.text.length)
+    return ApplyResult.Success(
+        updated,
+        EditorSelection.Range(caret, caret),
+        snapshot.activeMarks,
+        setOf(block.id),
+    )
+}
+
 private fun splitBlock(snapshot: EditorSnapshot, command: EditorCommand.SplitBlock): ApplyResult {
     val block = findNode(snapshot.document.root, command.blockId)
-    val host = block as? ParagraphNode ?: block as? HeadingNode ?: block as? CodeBlockNode
-        ?: block as? TodoNode ?: block as? ToggleNode
-        ?: return reject("Only editable text blocks can be split.", command.blockId)
-    val offset = command.offset ?: (snapshot.selection as? EditorSelection.Text)?.let {
-        if (it.anchor.parentId == command.blockId && it.anchor.sameLogicalPosition(it.head)) it.anchor.offset else null
+    val host = block as? BlockNode ?: return reject("Only editable text blocks can be split.", command.blockId)
+    if (inlineContent(host) == null) return reject("Only editable text blocks can be split.", command.blockId)
+    if (host is ExtensionTextNode && host.splitPolicy == ExtensionSplitPolicy.REJECT) {
+        return reject("Extension block rejects splitting.", command.blockId)
+    }
+    val offset = command.offset ?: when (val selection = snapshot.selection) {
+        is EditorSelection.Text -> if (selection.anchor.parentId == command.blockId &&
+            selection.anchor.sameLogicalPosition(selection.head)) selection.anchor.offset else null
+        is EditorSelection.Range -> {
+            val anchor = selection.anchor as? DocumentPoint.Text
+            val head = selection.head as? DocumentPoint.Text
+            if (anchor?.blockId == command.blockId && head?.blockId == command.blockId && anchor.offset == head.offset) {
+                anchor.offset
+            } else null
+        }
+        else -> null
     } ?: return reject("Split block requires a caret position.", command.blockId)
     val hostContent = inlineContent(host) ?: return reject("Only editable text blocks can be split.", command.blockId)
     val text = inlineText(hostContent)
@@ -718,17 +1150,24 @@ private fun splitBlock(snapshot: EditorSnapshot, command: EditorCommand.SplitBlo
     ))
     if (findNode(snapshot.document.root, command.newBlockId) != null) return reject("New block ID already exists.", command.newBlockId)
     val (left, right) = splitInline(hostContent, offset)
-    val newBlock: BlockNode = when (command.newBlockType ?: host.type) {
+    val destinationType = command.newBlockType ?: when (host) {
+        is ExtensionTextNode -> if (host.splitPolicy == ExtensionSplitPolicy.PARAGRAPH) BuiltInTypes.paragraph else host.type
+        else -> host.type
+    }
+    val newBlock: BlockNode = when (destinationType) {
         BuiltInTypes.paragraph -> ParagraphNode(command.newBlockId, right)
         BuiltInTypes.heading -> HeadingNode(command.newBlockId, (host as? HeadingNode)?.level ?: 1, right)
         BuiltInTypes.codeBlock -> CodeBlockNode(command.newBlockId, right, (host as? CodeBlockNode)?.language)
         BuiltInTypes.todo -> TodoNode(command.newBlockId, right)
         BuiltInTypes.toggle -> ToggleNode(command.newBlockId, right)
+        host.type -> if (host is ExtensionTextNode) host.copy(id = command.newBlockId, content = right)
+            else return reject("Unsupported split destination block type.", command.newBlockId)
         else -> return reject("Unsupported split destination block type.", command.newBlockId)
     }
     val document = insertAfter(snapshot.document, command.blockId, newBlock) { updated ->
         when (updated) {
             is ParagraphNode -> updated.copy(content = left)
+            is ExtensionTextNode -> updated.copy(content = left)
             is HeadingNode -> updated.copy(content = left)
             is CodeBlockNode -> updated.copy(content = left)
             is TodoNode -> updated.copy(content = left)
@@ -737,7 +1176,7 @@ private fun splitBlock(snapshot: EditorSnapshot, command: EditorCommand.SplitBlo
         }
     } ?: return reject("Block is not in an editable container.", command.blockId)
     val caret = TextPosition(command.newBlockId, 0)
-    return ApplyResult.Success(document, EditorSelection.Text(caret, caret), emptySet(), setOf(command.blockId, command.newBlockId))
+    return ApplyResult.Success(document, caretSelectionLike(snapshot.selection, caret), emptySet(), setOf(command.blockId, command.newBlockId))
 }
 
 private fun mergeBlock(snapshot: EditorSnapshot, command: EditorCommand.MergeBlock): ApplyResult {
@@ -753,17 +1192,244 @@ private fun mergeBlock(snapshot: EditorSnapshot, command: EditorCommand.MergeBlo
     val document = mergeAdjacentTextBlocks(snapshot.document, first.id, second.id)
         ?: return reject("Only adjacent blocks can be merged.", second.id)
     val caret = TextPosition(first.id, inlineText(firstContent).length)
-    return ApplyResult.Success(document, EditorSelection.Text(caret, caret), emptySet(), setOf(first.id, second.id))
+    return ApplyResult.Success(document, caretSelectionLike(snapshot.selection, caret), emptySet(), setOf(first.id, second.id))
 }
 
 private fun insertBlock(snapshot: EditorSnapshot, command: EditorCommand.InsertBlock): ApplyResult {
     if (findNode(snapshot.document.root, command.block.id) != null) return reject("Block ID already exists.", command.block.id)
-    val content = snapshot.document.root.content.toMutableList()
-    val index = command.index.coerceIn(0, content.size)
-    content.add(index, command.block)
+    val parent = command.parentId?.let { findNode(snapshot.document.root, it) }
+        ?: snapshot.document.root.takeIf { command.parentId == null }
+        ?: return reject("Block insertion parent was not found.", command.parentId)
+    if (parent is TableNode) return reject("Insert into a table cell by specifying its parent ID.", parent.id)
+    if ((parent is BulletListNode || parent is OrderedListNode) && command.block !is ListItemNode) {
+        return reject("List containers accept list items.", parent.id)
+    }
+    val updated = updateBlockContainer(snapshot.document, command.parentId) { current ->
+        current.toMutableList().apply { add(command.index.coerceIn(0, current.size), command.block) }
+    } ?: return reject("Block insertion parent does not accept children.", command.parentId)
     val host = firstTextHost(command.block)
-    val selection = host?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) } ?: EditorSelection.Node(command.block.id)
-    return ApplyResult.Success(snapshot.document.copy(root = DocumentNode(content)), selection, emptySet(), setOf(command.block.id))
+    val selection = host?.let { TextPosition(it.id, 0) }?.let { caretSelectionLike(snapshot.selection, it) }
+        ?: EditorSelection.Node(command.block.id)
+    return ApplyResult.Success(updated, selection, emptySet(), setOf(command.block.id) + setOfNotNull(command.parentId))
+}
+
+private data class BlockLocation(
+    val parentId: NodeId?,
+    val parentType: TypeId,
+    val index: Int,
+)
+
+private fun moveBlock(snapshot: EditorSnapshot, command: EditorCommand.MoveBlock): ApplyResult {
+    val source = findNode(snapshot.document.root, command.blockId) as? BlockNode
+        ?: return reject("Block was not found.", command.blockId)
+    val sourceLocation = findBlockLocation(snapshot.document.root, command.blockId)
+        ?: return reject("Block is not in a movable container.", command.blockId)
+    val target = command.parentId?.let { findNode(snapshot.document.root, it) }
+        ?: snapshot.document.root.takeIf { command.parentId == null }
+        ?: return reject("Drop target was not found.", command.parentId)
+    if (command.parentId == command.blockId || command.parentId?.let { findNode(source, it) != null } == true) {
+        return reject("A block cannot be moved into itself or its descendants.", command.blockId)
+    }
+    blockContainerType(target)
+        ?: return reject("Drop target does not accept blocks.", command.parentId)
+
+    val updated = if (sourceLocation.parentId == command.parentId) {
+        updateBlockContainer(snapshot.document, command.parentId) { children ->
+            val result = children.toMutableList().apply { removeAt(sourceLocation.index) }
+            val requested = normalizedInsertIndex(command.index, children.size)
+            val index = (requested - if (sourceLocation.index < requested) 1 else 0).coerceIn(0, result.size)
+            result.add(index, source)
+            result
+        }
+    } else {
+        val removed = updateBlockContainer(snapshot.document, sourceLocation.parentId) { children ->
+            children.toMutableList().apply {
+                removeAt(sourceLocation.index)
+                if (isEmpty() && sourceLocation.parentType in setOf(BuiltInTypes.quote, BuiltInTypes.table, BuiltInTypes.tableCell)) {
+                    add(ParagraphNode(uniqueNodeId(snapshot.document, NodeId("${sourceLocation.parentId?.value ?: "document"}-paragraph"))))
+                }
+            }
+        } ?: return reject("Block could not be removed from its current container.", command.blockId)
+        updateBlockContainer(removed, command.parentId) { children ->
+            children.toMutableList().apply {
+                add(normalizedInsertIndex(command.index, size), source)
+            }
+        }
+    } ?: return reject("Block could not be inserted at the drop target.", command.parentId)
+
+    return ApplyResult.Success(
+        updated,
+        snapshot.selection,
+        snapshot.activeMarks,
+        setOf(command.blockId) + setOfNotNull(sourceLocation.parentId, command.parentId),
+    )
+}
+
+private fun duplicateBlock(snapshot: EditorSnapshot, command: EditorCommand.DuplicateBlock): ApplyResult {
+    val source = findNode(snapshot.document.root, command.blockId) as? BlockNode
+        ?: return reject("Block was not found.", command.blockId)
+    val location = findBlockLocation(snapshot.document.root, command.blockId)
+        ?: return reject("Block is not in a duplicable container.", command.blockId)
+    val ids = snapshot.document.root.let(::identifiedNodes).mapTo(mutableSetOf(), IdentifiedNode::id)
+    val clone = duplicateNode(source, command.newBlockId, ids)
+    val document = updateBlockContainer(snapshot.document, location.parentId) { children ->
+        children.toMutableList().apply { add(location.index + 1, clone) }
+    } ?: return reject("Block could not be duplicated.", command.blockId)
+    val host = firstTextHost(clone)
+    val selection = host?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) }
+        ?: EditorSelection.Node(clone.id)
+    return ApplyResult.Success(
+        document,
+        selection,
+        snapshot.activeMarks,
+        identifiedNodes(clone).mapTo(linkedSetOf(), IdentifiedNode::id) + location.parentId?.let(::setOf).orEmpty(),
+    )
+}
+
+private fun findBlockLocation(node: RichTextNode, id: NodeId): BlockLocation? {
+    val children = directBlockChildren(node)
+    children.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let {
+        return BlockLocation(
+            parentId = (node as? IdentifiedNode)?.id,
+            parentType = node.type,
+            index = it,
+        )
+    }
+    return allStructuralChildren(node).firstNotNullOfOrNull { findBlockLocation(it, id) }
+}
+
+private fun directBlockChildren(node: RichTextNode): List<BlockNode> = when (node) {
+    is DocumentNode -> node.content.filterIsInstance<BlockNode>()
+    is ToggleNode -> node.children.filterIsInstance<BlockNode>()
+    is QuoteNode -> node.children
+    is TableNode -> node.rows.firstOrNull()?.cells?.firstOrNull()?.blocks.orEmpty()
+    is TableCell -> node.blocks
+    is BulletListNode -> node.items
+    is OrderedListNode -> node.items
+    is ListItemNode -> node.content.filterIsInstance<BlockNode>()
+    else -> emptyList()
+}
+
+private fun allStructuralChildren(node: RichTextNode): List<RichTextNode> = when (node) {
+    is DocumentNode -> node.content
+    is ToggleNode -> node.children
+    is QuoteNode -> node.children
+    is TableNode -> node.rows
+    is TableRow -> node.cells
+    is TableCell -> node.blocks
+    is BulletListNode -> node.items
+    is OrderedListNode -> node.items
+    is ListItemNode -> node.content
+    else -> emptyList()
+}
+
+private fun blockContainerType(node: RichTextNode): TypeId? = when (node) {
+    is DocumentNode, is ToggleNode, is QuoteNode, is TableNode, is TableCell,
+    is BulletListNode, is OrderedListNode, is ListItemNode -> node.type
+    else -> null
+}
+
+private fun updateBlockContainer(
+    document: RichTextDocument,
+    parentId: NodeId?,
+    transform: (List<BlockNode>) -> List<BlockNode>,
+): RichTextDocument? {
+    fun update(node: RichTextNode): RichTextNode? {
+        if (parentId == null && node is DocumentNode) {
+            return node.copy(content = transform(directBlockChildren(node)))
+        }
+        if ((node as? IdentifiedNode)?.id == parentId && blockContainerType(node) != null) {
+            return replaceBlockChildren(node, transform(directBlockChildren(node)))
+        }
+        return when (node) {
+            is DocumentNode -> node.copy(content = node.content.map { update(it) ?: it })
+            is ToggleNode -> node.copy(children = node.children.map { update(it) ?: it })
+            is QuoteNode -> node.copy(children = node.children.map { update(it) as? BlockNode ?: it })
+            is TableNode -> node.copy(rows = node.rows.map { update(it) as? TableRow ?: it })
+            is TableRow -> node.copy(cells = node.cells.map { update(it) as? TableCell ?: it })
+            is TableCell -> node.copy(blocks = node.blocks.map { update(it) as? BlockNode ?: it })
+            is BulletListNode -> node.copy(items = node.items.map { update(it) as? ListItemNode ?: it })
+            is OrderedListNode -> node.copy(items = node.items.map { update(it) as? ListItemNode ?: it })
+            is ListItemNode -> node.copy(content = node.content.map { update(it) ?: it })
+            else -> node
+        }
+    }
+    val updated = update(document.root) as? DocumentNode ?: return null
+    return updated.takeIf { parentId == null || findNode(it, parentId) != null }
+        ?.let { document.copy(root = it) }
+}
+
+private fun replaceBlockChildren(node: RichTextNode, children: List<BlockNode>): RichTextNode = when (node) {
+    is DocumentNode -> node.copy(content = children)
+    is ToggleNode -> node.copy(children = children)
+    is QuoteNode -> node.copy(children = children)
+    is TableNode -> {
+        val firstRow = node.rows.firstOrNull()
+        val firstCell = firstRow?.cells?.firstOrNull()
+        if (firstRow == null || firstCell == null) node else node.copy(
+            rows = node.rows.toMutableList().apply {
+                this[0] = firstRow.copy(cells = firstRow.cells.toMutableList().apply {
+                    this[0] = firstCell.copy(blocks = children)
+                })
+            },
+        )
+    }
+    is TableCell -> node.copy(blocks = children)
+    is BulletListNode -> node.copy(items = children.map { it as ListItemNode })
+    is OrderedListNode -> node.copy(items = children.map { it as ListItemNode })
+    is ListItemNode -> node.copy(content = children)
+    else -> node
+}
+
+private fun normalizedInsertIndex(index: Int, size: Int): Int = index.coerceIn(0, size)
+
+private fun uniqueNodeId(document: RichTextDocument, requested: NodeId): NodeId {
+    val used = identifiedNodes(document.root).mapTo(mutableSetOf(), IdentifiedNode::id)
+    if (requested !in used) return requested
+    var suffix = 2
+    var candidate = NodeId("${requested.value}-$suffix")
+    while (!used.add(candidate)) {
+        suffix++
+        candidate = NodeId("${requested.value}-$suffix")
+    }
+    return candidate
+}
+
+private fun duplicateNode(node: RichTextNode, requestedId: NodeId, used: MutableSet<NodeId>): BlockNode {
+    fun nextId(base: NodeId): NodeId {
+        var candidate = base
+        var suffix = 2
+        while (!used.add(candidate)) {
+            candidate = NodeId("${base.value}-$suffix")
+            suffix++
+        }
+        return candidate
+    }
+    fun copy(node: RichTextNode, root: Boolean = false): RichTextNode = when (node) {
+        is ParagraphNode -> ParagraphNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.content.map(::copy))
+        is ExtensionTextNode -> node.copy(
+            id = nextId(if (root) requestedId else NodeId("${node.id.value}-copy")),
+            content = node.content.map(::copy),
+        )
+        is HeadingNode -> HeadingNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.level, node.content.map(::copy))
+        is CodeBlockNode -> CodeBlockNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.content.map(::copy), node.language)
+        is TodoNode -> TodoNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.content.map(::copy), node.checked)
+        is ToggleNode -> ToggleNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.content.map(::copy), node.children.map(::copy), node.expanded)
+        is QuoteNode -> QuoteNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.children.map { copy(it) as BlockNode })
+        is TableNode -> TableNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.rows.map { copy(it) as TableRow })
+        is TableRow -> TableRow(node.cells.map { copy(it) as TableCell })
+        is TableCell -> TableCell(node.blocks.map { copy(it) as BlockNode })
+        is BulletListNode -> BulletListNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.items.map { copy(it) as ListItemNode })
+        is OrderedListNode -> OrderedListNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.items.map { copy(it) as ListItemNode }, node.start)
+        is ListItemNode -> ListItemNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.content.map(::copy))
+        is DividerNode -> DividerNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")))
+        is ChipNode -> ChipNode(nextId(NodeId("${node.id.value}-copy")), node.label, node.payload, node.chipType)
+        is TextNode -> node.copy()
+        is UnknownNode -> node.copy(id = nextId(if (root) requestedId else NodeId("${node.id.value}-copy")))
+        is UnknownBlockNode -> node.copy(id = nextId(if (root) requestedId else NodeId("${node.id.value}-copy")))
+        else -> node
+    }
+    return copy(node, root = true) as BlockNode
 }
 
 private fun deleteBlock(snapshot: EditorSnapshot, command: EditorCommand.DeleteBlock): ApplyResult {
@@ -908,7 +1574,7 @@ private fun wrapList(snapshot: EditorSnapshot, command: EditorCommand.WrapList):
         val document = replaceNode(snapshot.document, block.id, list)
             ?: return reject("Block is not in a wrappable container.", block.id)
         val host = firstTextHost(block)
-        val selection = snapshot.selection as? EditorSelection.Text
+        val selection = snapshot.selection.takeIf { it is EditorSelection.Text || it is EditorSelection.Range }
             ?: host?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) }
             ?: EditorSelection.Node(list.id)
         return ApplyResult.Success(
@@ -929,7 +1595,7 @@ private fun wrapList(snapshot: EditorSnapshot, command: EditorCommand.WrapList):
     repeat(indices.size) { content.removeAt(first) }
     content.add(first, list)
     val firstHost = firstTextHost(blocks.first())
-    val selection = snapshot.selection as? EditorSelection.Text
+    val selection = snapshot.selection.takeIf { it is EditorSelection.Text || it is EditorSelection.Range }
         ?: firstHost?.let { TextPosition(it.id, 0) }?.let { EditorSelection.Text(it, it) }
         ?: EditorSelection.Node(command.listId)
     return ApplyResult.Success(snapshot.document.copy(root = DocumentNode(content)), selection, emptySet(), command.blockIds.toSet() + command.listId + itemIds)
@@ -964,8 +1630,17 @@ private fun splitListItem(snapshot: EditorSnapshot, command: EditorCommand.Split
     if (findNode(snapshot.document.root, command.newItemId) != null) return reject("New list item ID already exists.", command.newItemId)
     if (findNode(snapshot.document.root, command.newBlockId) != null) return reject("New block ID already exists.", command.newBlockId)
 
-    val offset = command.offset ?: (snapshot.selection as? EditorSelection.Text)?.let {
-        if (it.anchor.parentId == command.blockId && it.anchor.sameLogicalPosition(it.head)) it.anchor.offset else null
+    val offset = command.offset ?: when (val selection = snapshot.selection) {
+        is EditorSelection.Text -> if (selection.anchor.parentId == command.blockId &&
+            selection.anchor.sameLogicalPosition(selection.head)) selection.anchor.offset else null
+        is EditorSelection.Range -> {
+            val anchor = selection.anchor as? DocumentPoint.Text
+            val head = selection.head as? DocumentPoint.Text
+            if (anchor?.blockId == command.blockId && head?.blockId == command.blockId && anchor.offset == head.offset) {
+                anchor.offset
+            } else null
+        }
+        else -> null
     } ?: return reject("List item split requires a caret position.", command.blockId)
     val hostContent = inlineContent(host) ?: return reject("Only text list items can be split.", command.blockId)
     val text = inlineText(hostContent)
@@ -994,7 +1669,7 @@ private fun splitListItem(snapshot: EditorSnapshot, command: EditorCommand.Split
     val caret = TextPosition(command.newBlockId, 0)
     return ApplyResult.Success(
         document,
-        EditorSelection.Text(caret, caret),
+        caretSelectionLike(snapshot.selection, caret),
         emptySet(),
         setOf(listId, command.itemId, command.blockId, command.newItemId, command.newBlockId),
     )
@@ -1015,6 +1690,7 @@ private fun findListContaining(node: RichTextNode, itemId: NodeId): BlockNode? =
 
 private fun copyInlineBlockWithId(node: BlockNode, id: NodeId, content: List<RichTextNode>): BlockNode = when (node) {
     is ParagraphNode -> ParagraphNode(id, content)
+    is ExtensionTextNode -> node.copy(id = id, content = content)
     is HeadingNode -> HeadingNode(id, node.level, content)
     is CodeBlockNode -> CodeBlockNode(id, content, node.language)
     is TodoNode -> TodoNode(id, content)
@@ -1130,19 +1806,18 @@ private fun RichTextNode.startValue(): Int = (this as? OrderedListNode)?.start ?
 private fun markCommand(
     snapshot: EditorSnapshot,
     mark: Mark,
-    explicitSelection: EditorSelection.Text?,
+    explicitSelection: EditorSelection?,
     remove: Boolean?,
 ): ApplyResult {
-    val selection = explicitSelection ?: (snapshot.selection as? EditorSelection.Text)
-    if (selection == null) return reject("Mark command requires a text selection.")
+    val selection = explicitSelection ?: snapshot.selection
     validateSelection(snapshot.document, selection)?.let { return reject(it) }
-    val range = resolveRange(snapshot.document, selection) ?: return reject("Text selection does not resolve.")
+    val range = resolveDocumentTextRange(snapshot.document, selection) ?: return reject("Text selection does not resolve.")
     if (mark is Link && remove != true && (mark.href.isBlank() || mark.href.any { it.code < 0x20 })) return reject("Link href is invalid.")
     if (range.start.sameLogicalPosition(range.end)) {
         val type = mark.type
         val active = snapshot.activeMarks.toMutableSet()
         if (remove == true || (remove == null && type in active)) active.remove(type) else active.add(type)
-        return ApplyResult.Success(snapshot.document, snapshot.selection, active)
+        return ApplyResult.Success(snapshot.document, selection, active)
     }
     val shouldRemove = remove ?: rangeHasMark(snapshot.document, range, mark.type)
     val document = mapTextHosts(snapshot.document) { host ->
@@ -1150,9 +1825,9 @@ private fun markCommand(
         host.copy(content = applyMark(host.content, bounds.first, bounds.second, mark, shouldRemove))
     }
         val nextActiveMarks = if (remove == true || shouldRemove) {
-            activeMarksForSelection(document, selection, snapshot.activeMarks) - mark.type
+            activeMarksForTextRange(document, range, snapshot.activeMarks) - mark.type
         } else {
-            activeMarksForSelection(document, selection, snapshot.activeMarks) + mark.type
+            activeMarksForTextRange(document, range, snapshot.activeMarks) + mark.type
         }
         return ApplyResult.Success(document, selection, nextActiveMarks)
 }
@@ -1591,11 +2266,18 @@ private fun replaceNode(document: RichTextDocument, id: NodeId, replacement: Ric
 
 private data class TextRange(val start: TextPosition, val end: TextPosition, val hosts: List<TextHost>) {
     fun localBounds(id: NodeId): Pair<Int, Int>? {
+        if (hosts.none { it.id == id }) return null
         val start = if (start.parentId == id) start.offset else if (hosts.indexOfFirst { it.id == start.parentId } < hosts.indexOfFirst { it.id == id }) 0 else null
         val end = if (end.parentId == id) end.offset else if (hosts.indexOfFirst { it.id == end.parentId } > hosts.indexOfFirst { it.id == id }) Int.MAX_VALUE else null
         return if (start != null && end != null) start to end else null
     }
 }
+
+private fun caretSelectionLike(selection: EditorSelection, caret: TextPosition): EditorSelection =
+    if (selection is EditorSelection.Range) {
+        val point = DocumentPoint.Text(caret.parentId, caret.offset)
+        EditorSelection.Range(point, point)
+    } else EditorSelection.Text(caret, caret)
 
 private fun resolveRange(document: RichTextDocument, selection: EditorSelection.Text): TextRange? {
     val hosts = textHosts(document.root)
@@ -1612,6 +2294,38 @@ private fun resolveRange(document: RichTextDocument, selection: EditorSelection.
     val start = if (ordered) anchor else head
     val end = if (ordered) head else anchor
     return TextRange(start, end, hosts)
+}
+
+private fun resolveDocumentTextRange(document: RichTextDocument, selection: EditorSelection): TextRange? {
+    return when (selection) {
+    is EditorSelection.Text -> resolveRange(document, selection)
+    is EditorSelection.Range -> {
+        val points = normalizedDocumentRange(document, selection.anchor, selection.head) ?: return null
+        val index = documentIndexForPoints(document, points.first, points.second)
+        val anchorOffset = index.globalOffset(points.first) ?: return null
+        val headOffset = index.globalOffset(points.second) ?: return null
+        val startOffset = minOf(anchorOffset, headOffset)
+        val endOffset = maxOf(anchorOffset, headOffset)
+        val startPoint = if (anchorOffset <= headOffset) points.first else points.second
+        val endPoint = if (anchorOffset <= headOffset) points.second else points.first
+        val startText = when (startPoint) {
+            is DocumentPoint.Text -> startPoint
+            is DocumentPoint.NodeBoundary -> index.textPointAtOrAfter(startOffset)
+        } ?: return null
+        val endText = when (endPoint) {
+            is DocumentPoint.Text -> endPoint
+            is DocumentPoint.NodeBoundary -> index.textPointAtOrBefore(endOffset)
+        } ?: return null
+        if ((index.compare(startText, endText) ?: 1) > 0) return null
+        val byId = document.textHosts().associateBy(TextHost::id)
+        TextRange(
+            TextPosition(startText.blockId, startText.offset),
+            TextPosition(endText.blockId, endText.offset),
+            index.textPoints().mapNotNull { byId[it.blockId] },
+        )
+    }
+    else -> null
+    }
 }
 
 private fun replaceRange(document: RichTextDocument, range: TextRange, replacement: String, marks: List<Mark>): RichTextDocument {
@@ -1644,8 +2358,10 @@ private fun replaceRange(document: RichTextDocument, range: TextRange, replaceme
     return mapTextHosts(document) { host ->
         val bounds = range.localBounds(host.id) ?: return@mapTextHosts host
         val (from, to) = bounds
-        val content = if (from == to && replacement.isNotEmpty()) insertInline(host.content, from, replacement, marks)
-        else deleteInline(host.content, from, to).let { if (host.id == range.start.parentId && from == range.start.offset && replacement.isNotEmpty()) insertInline(it, from, replacement, marks) else it }
+        val content = deleteInline(host.content, from, to).let {
+            if (host.id == range.start.parentId && replacement.isNotEmpty()) insertInline(it, from, replacement, marks)
+            else it
+        }
         host.copy(content = content)
     }
 }
@@ -1672,10 +2388,77 @@ private fun canUseFastTextEditPath(
     }
 }
 
+private fun canUseFastDocumentTextEditPath(
+    command: EditorCommand,
+    result: ApplyResult,
+    before: EditorSnapshot,
+    schema: CompiledSchema,
+): Boolean {
+    if (command !is EditorCommand.ReplaceDocumentRange) return false
+    val success = result as? ApplyResult.Success ?: return false
+    if (success.changedNodeIds.size != 1) return false
+    val selection = success.selection as? EditorSelection.Range ?: return false
+    val caret = selection.anchor as? DocumentPoint.Text ?: return false
+    if (selection.head != caret) return false
+    val originalRange = if (command.from != null && command.to != null) {
+        EditorSelection.Range(command.from, command.to)
+    } else before.selection as? EditorSelection.Range ?: return false
+    val from = originalRange.anchor as? DocumentPoint.Text ?: return false
+    val to = originalRange.head as? DocumentPoint.Text ?: return false
+    if (from.blockId != to.blockId || from.blockId != caret.blockId) return false
+    val block = success.document.root.content.firstOrNull { (it as? IdentifiedNode)?.id == caret.blockId } as? BlockNode
+        ?: return false
+    val inline = inlineContent(block) ?: return false
+    if (inline.any { node ->
+            node is TextNode && !isWellFormedUtf16(node.text)
+        }
+    ) return false
+    val localDocument = RichTextDocument(
+        success.document.id,
+        success.document.schema,
+        DocumentNode(listOf(block)),
+    )
+    val normalized = DocumentNormalizer.normalize(localDocument, schema, ensureTrailingParagraph = false).document
+    if (normalized.root.content.singleOrNull() != block) return false
+    return SchemaValidator.validate(normalized, schema, EditorConstraints(), AllowAllPolicy).isValid
+}
+
+private fun fastTextEditCharacterDelta(command: EditorCommand, before: EditorSnapshot): Int? {
+    return when (command) {
+        is EditorCommand.InsertText -> command.text.length
+        is EditorCommand.ReplaceDocumentRange -> {
+            val range = if (command.from != null && command.to != null) {
+                EditorSelection.Range(command.from, command.to)
+            } else before.selection as? EditorSelection.Range ?: return null
+            val from = range.anchor as? DocumentPoint.Text ?: return null
+            val to = range.head as? DocumentPoint.Text ?: return null
+            if (from.blockId != to.blockId) return null
+            command.text.length - (maxOf(from.offset, to.offset) - minOf(from.offset, to.offset))
+        }
+        else -> null
+    }
+}
+
+private fun isWellFormedUtf16(value: String): Boolean {
+    var index = 0
+    while (index < value.length) {
+        val current = value[index]
+        if (current.isHighSurrogate()) {
+            if (index + 1 >= value.length || !value[index + 1].isLowSurrogate()) return false
+            index += 2
+        } else {
+            if (current.isLowSurrogate()) return false
+            index++
+        }
+    }
+    return true
+}
+
 private fun mapTextHosts(document: RichTextDocument, update: (TextHost) -> TextHost): RichTextDocument =
     document.copy(root = mapNode(document.root) { node ->
         when (node) {
             is ParagraphNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
+            is ExtensionTextNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             is HeadingNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             is CodeBlockNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
             is TodoNode -> update(TextHost(node.id, node.content)).let { copyInlineBlock(node, it.content) }
@@ -1688,6 +2471,7 @@ private fun mapNode(node: RichTextNode, transform: (RichTextNode) -> RichTextNod
     val children = when (node) {
         is DocumentNode -> node.copy(content = node.content.map { mapNode(it, transform) })
         is ParagraphNode -> node
+        is ExtensionTextNode -> node
         is HeadingNode -> node
         is CodeBlockNode -> node
         is TodoNode -> node
@@ -1700,7 +2484,7 @@ private fun mapNode(node: RichTextNode, transform: (RichTextNode) -> RichTextNod
         is BulletListNode -> node.copy(items = node.items.map { mapNode(it, transform) as ListItemNode })
         is OrderedListNode -> node.copy(items = node.items.map { mapNode(it, transform) as ListItemNode })
         is ListItemNode -> node.copy(content = node.content.map { mapNode(it, transform) })
-        is TextNode, is UnknownNode -> node
+        is TextNode, is OpaqueNode -> node
         else -> node
     }
     return transform(children)
@@ -1760,6 +2544,7 @@ private fun insertAfter(
 
 private fun inlineContent(node: BlockNode): List<RichTextNode>? = when (node) {
     is ParagraphNode -> node.content
+    is ExtensionTextNode -> node.content
     is HeadingNode -> node.content
     is CodeBlockNode -> node.content
     is TodoNode -> node.content
@@ -1769,6 +2554,7 @@ private fun inlineContent(node: BlockNode): List<RichTextNode>? = when (node) {
 
 private fun copyInlineBlock(node: BlockNode, content: List<RichTextNode>): BlockNode = when (node) {
     is ParagraphNode -> node.copy(content = content)
+    is ExtensionTextNode -> node.copy(content = content)
     is HeadingNode -> node.copy(content = content)
     is CodeBlockNode -> node.copy(content = content)
     is TodoNode -> node.copy(content = content)
@@ -1813,7 +2599,14 @@ private fun mergeAdjacentTextBlocks(
             val second = content[secondIndex] as? BlockNode
             val firstContent = first?.let(::inlineContent)
             val secondContent = second?.let(::inlineContent)
-            if (first != null && second != null && firstContent != null && secondContent != null) {
+            val extensionMergeAllowed = when {
+                first is ExtensionTextNode && second is ExtensionTextNode ->
+                    first.type == second.type && first.mergePolicy == ExtensionMergePolicy.SAME_TYPE &&
+                        second.mergePolicy == ExtensionMergePolicy.SAME_TYPE
+                first is ExtensionTextNode || second is ExtensionTextNode -> false
+                else -> true
+            }
+            if (first != null && second != null && firstContent != null && secondContent != null && extensionMergeAllowed) {
                 val result = content.toMutableList()
                 result[firstIndex] = copyInlineBlock(first, firstContent + secondContent)
                 result.removeAt(secondIndex)
@@ -1897,6 +2690,7 @@ private fun findNode(node: RichTextNode, id: NodeId): RichTextNode? {
 
 private fun firstTextHost(node: RichTextNode): IdentifiedNode? = when (node) {
     is ParagraphNode -> node
+    is ExtensionTextNode -> node
     is HeadingNode -> node
     is CodeBlockNode -> node
     is TodoNode -> node
@@ -2031,6 +2825,14 @@ private fun activeMarksForSelection(
     fallback: Set<MarkType>,
 ): Set<MarkType> {
     val range = resolveRange(document, selection) ?: return fallback
+    return activeMarksForTextRange(document, range, fallback)
+}
+
+private fun activeMarksForTextRange(
+    document: RichTextDocument,
+    range: TextRange,
+    fallback: Set<MarkType>,
+): Set<MarkType> {
     if (range.start.sameLogicalPosition(range.end)) {
         val host = range.hosts.firstOrNull { it.id == range.start.parentId } ?: return fallback
         var cursor = 0
@@ -2084,6 +2886,22 @@ private fun rangeHasMark(document: RichTextDocument, range: TextRange, type: Mar
 }
 
 private fun validateSelection(document: RichTextDocument, selection: EditorSelection): Diagnostic? = when (selection) {
+    is EditorSelection.Range -> {
+        listOf(selection.anchor, selection.head).firstNotNullOfOrNull { point ->
+            if (documentIndexForPoint(document, point) != null) null else Diagnostic(
+                DiagnosticCode.INVALID_FIELD,
+                "Document selection point is invalid.",
+                nodeId = when (point) {
+                    is DocumentPoint.Text -> point.blockId
+                    is DocumentPoint.NodeBoundary -> point.nodeId
+                },
+            )
+        } ?: run {
+        val points = normalizedDocumentRange(document, selection.anchor, selection.head)
+            if (points == null) Diagnostic(DiagnosticCode.INVALID_FIELD, "Document selection does not resolve.")
+            else null
+        }
+    }
     is EditorSelection.Text -> {
         listOf(selection.anchor, selection.head).firstNotNullOfOrNull { validatePosition(document, it) }
             ?: run {
@@ -2199,6 +3017,26 @@ private fun mapSelection(
     }
 
     val mapped = when (selection) {
+        is EditorSelection.Range -> {
+            fun mapPoint(point: DocumentPoint): DocumentPoint? {
+                val oldIndex = documentIndexForPoints(before, selection.anchor, selection.head)
+                val newIndex = if (oldIndex.insideTable != null &&
+                    findRichTextNode(after.root, oldIndex.insideTable) is TableNode
+                ) DocumentTextIndex(after, oldIndex.insideTable) else DocumentTextIndex(after)
+                if (newIndex.contains(point)) return point
+                val offset = oldIndex.globalOffset(point) ?: return newIndex.firstTextPoint()
+                val result = newIndex.pointAt(offset.coerceIn(0, newIndex.length))
+                    ?: newIndex.firstTextPoint()
+                if (result != null) diagnostics += fallbackDiagnostic(when (point) {
+                    is DocumentPoint.Text -> point.blockId
+                    is DocumentPoint.NodeBoundary -> point.nodeId
+                })
+                return result
+            }
+            val anchor = mapPoint(selection.anchor)
+            val head = mapPoint(selection.head)
+            if (anchor != null && head != null) EditorSelection.Range(anchor, head) else fallback()
+        }
         is EditorSelection.Text -> if (newHosts.isEmpty()) {
             diagnostics += Diagnostic(
                 DiagnosticCode.SELECTION_FALLBACK,

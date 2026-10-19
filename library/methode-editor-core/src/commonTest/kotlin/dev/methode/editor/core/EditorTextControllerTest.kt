@@ -37,6 +37,28 @@ class EditorTextControllerTest {
     }
 
     @Test
+    fun hostProjectionPreservesReverseLocalSelectionAndCrossHostBounds() {
+        val first = NodeId("selection-first")
+        val second = NodeId("selection-second")
+        val localController = EditorTextController(EditorSession.create(
+            document(first, "hello"),
+            selection = EditorSelection.Text(TextPosition(first, 4), TextPosition(first, 1)),
+        ))
+        assertEquals(EditorTextRange(1, 4, backward = true), localController.host(first)?.selection)
+        assertEquals(EditorTextRange(1, 4, backward = true), localController.hosts.single().selection)
+        localController.dispose()
+
+        val crossController = EditorTextController(EditorSession.create(
+            document(first, "abcd", second, "efgh"),
+            selection = EditorSelection.Text(TextPosition(second, 3), TextPosition(first, 1)),
+        ))
+        assertEquals(EditorTextRange(1, 4), crossController.host(first)?.selection)
+        assertEquals(EditorTextRange(0, 3), crossController.host(second)?.selection)
+        assertEquals(listOf(EditorTextRange(1, 4), EditorTextRange(0, 3)), crossController.hosts.map { it.selection })
+        crossController.dispose()
+    }
+
+    @Test
     fun committedChangeUsesOneMinimalReplacementAndRequestedSelection() {
         val id = NodeId("p")
         val controller = controller(document(id, "one"), id)
@@ -55,11 +77,11 @@ class EditorTextControllerTest {
         val controller = controller(document(id, "one"), id)
 
         assertNull(controller.applyTextChange(id, "oneに", EditorTextRange(4, 4), composing = true))
-        assertEquals("one", controller.snapshot.document.textHosts().single().text)
+        assertEquals("one", controller.snapshot.document.textHosts().first().text)
         assertEquals("oneに", controller.host(id)?.text)
 
         controller.applyTextChange(id, "oneに", EditorTextRange(4, 4), composing = false)
-        assertEquals("oneに", controller.snapshot.document.textHosts().single().text)
+        assertEquals("oneに", controller.snapshot.document.textHosts().first().text)
         controller.dispose()
     }
 
@@ -73,7 +95,7 @@ class EditorTextControllerTest {
         assertNull(controller.applyTextChange(id, "###", EditorTextRange(3, 3), composing = true))
         controller.applyTextChange(id, "### ", EditorTextRange(4, 4), composing = true)
 
-        val heading = controller.snapshot.document.blocks.single() as HeadingNode
+        val heading = controller.snapshot.document.contentBlocks.single() as HeadingNode
         assertEquals(3, heading.level)
         assertEquals("", controller.host(id)?.text)
         controller.dispose()
@@ -86,7 +108,7 @@ class EditorTextControllerTest {
 
         controller.applyTextChange(id, "[site](https://example.com)", EditorTextRange(27, 27), composing = false)
 
-        val content = (controller.snapshot.document.blocks.single() as ParagraphNode).content
+        val content = (controller.snapshot.document.contentBlocks.single() as ParagraphNode).content
         assertEquals(listOf(TextNode("site", listOf(Link("https://example.com")))), content)
         controller.dispose()
     }
@@ -100,7 +122,7 @@ class EditorTextControllerTest {
 
             controller.applyTextChange(id, text, EditorTextRange(text.length, text.length), composing = false)
 
-            val heading = controller.snapshot.document.blocks.single() as HeadingNode
+            val heading = controller.snapshot.document.contentBlocks.single() as HeadingNode
             assertEquals(level, heading.level)
             assertEquals("", controller.host(id)?.text)
             controller.dispose()
@@ -112,7 +134,7 @@ class EditorTextControllerTest {
 
             controller.applyTextChange(id, text, EditorTextRange(text.length, text.length), composing = false)
 
-            val block = controller.snapshot.document.blocks.single()
+            val block = controller.snapshot.document.contentBlocks.single()
             assertEquals(if (ordered) OrderedListNode::class else BulletListNode::class, block::class)
             assertEquals("", controller.host(id)?.text)
             controller.dispose()
@@ -131,7 +153,7 @@ class EditorTextControllerTest {
             val id = NodeId("notion-source-$index")
             val controller = controller(document(id, ""), id)
             controller.applyTextChange(id, input, EditorTextRange(input.length, input.length), composing = false)
-            assertEquals(expected, controller.snapshot.document.blocks.single()::class)
+            assertEquals(expected, controller.snapshot.document.contentBlocks.single()::class)
             val hostId = if (expected == QuoteNode::class) NodeId("${id.value}-content") else id
             assertEquals(expectedText, controller.host(hostId)?.text)
             controller.dispose()
@@ -144,7 +166,7 @@ class EditorTextControllerTest {
         )
         val nestedController = controller(RichTextDocument(DocumentId("nested"), listOf(list)), nestedId)
         nestedController.applyTextChange(nestedId, "### nested", EditorTextRange(10, 10), composing = false)
-        val nestedBlock = (nestedController.snapshot.document.blocks.single() as BulletListNode).items.single().content.single()
+        val nestedBlock = (nestedController.snapshot.document.contentBlocks.single() as BulletListNode).items.single().content.single()
         assertTrue(nestedBlock is HeadingNode && nestedBlock.level == 3)
         nestedController.dispose()
     }
@@ -154,14 +176,14 @@ class EditorTextControllerTest {
         val id = NodeId("divider")
         val controller = controller(document(id, ""), id)
         controller.applyTextChange(id, "---", EditorTextRange(3, 3), composing = false)
-        assertTrue(controller.snapshot.document.blocks.single() is DividerNode)
+        assertTrue(controller.snapshot.document.contentBlocks.single() is DividerNode)
         assertTrue(controller.snapshot.document.textHosts().none { it.id == id })
         controller.dispose()
 
         val nonMatchId = NodeId("not-divider")
         val nonMatch = controller(document(nonMatchId, ""), nonMatchId)
         nonMatch.applyTextChange(nonMatchId, "---x", EditorTextRange(4, 4), composing = false)
-        assertTrue(nonMatch.snapshot.document.blocks.single() is ParagraphNode)
+        assertTrue(nonMatch.snapshot.document.contentBlocks.single() is ParagraphNode)
         assertEquals("---x", nonMatch.host(nonMatchId)?.text)
         nonMatch.dispose()
     }
@@ -199,10 +221,10 @@ class EditorTextControllerTest {
         val controller = controller(document(id, ""), id)
 
         controller.applyTextChange(id, "# ", EditorTextRange(2, 2), composing = false)
-        assertTrue(controller.snapshot.document.blocks.single() is HeadingNode)
+        assertTrue(controller.snapshot.document.contentBlocks.single() is HeadingNode)
 
         controller.dispatch(EditorCommand.Undo)
-        assertTrue(controller.snapshot.document.blocks.single() is ParagraphNode)
+        assertTrue(controller.snapshot.document.contentBlocks.single() is ParagraphNode)
         assertEquals("# ", controller.host(id)?.text)
 
         controller.dispatch(EditorCommand.Undo)
@@ -226,7 +248,7 @@ class EditorTextControllerTest {
 
         controller.applyTextChange(id, ":: ", EditorTextRange(3, 3), composing = false)
 
-        val heading = controller.snapshot.document.blocks.single() as HeadingNode
+        val heading = controller.snapshot.document.contentBlocks.single() as HeadingNode
         assertEquals(3, heading.level)
         controller.dispose()
     }
@@ -308,3 +330,6 @@ class EditorTextControllerTest {
     private fun caret(id: NodeId, offset: Int): EditorSelection =
         EditorSelection.Text(TextPosition(id, offset), TextPosition(id, offset))
 }
+
+private val RichTextDocument.contentBlocks: List<BlockNode>
+    get() = blocks.dropLastWhile { it is ParagraphNode && it.content.isEmpty() }

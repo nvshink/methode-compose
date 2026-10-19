@@ -3,6 +3,7 @@ package dev.methode.editor.format.text
 import dev.methode.editor.core.BulletListNode
 import dev.methode.editor.core.DocumentId
 import dev.methode.editor.core.DocumentNode
+import dev.methode.editor.core.ExtensionTextNode
 import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.NodeId
@@ -72,5 +73,21 @@ class PlainTextFormatTest {
         )
 
         assertEquals("> one\n> two\n| a\\|b | c |", PlainTextFormat.project(document))
+    }
+
+    @Test
+    fun projectsEditableExtensionTextContent() {
+        val document = RichTextDocument(
+            DocumentId("extension"),
+            root = DocumentNode(listOf(
+                ExtensionTextNode(
+                    id = NodeId("callout"),
+                    type = dev.methode.editor.core.TypeId("app:callout"),
+                    content = listOf(TextNode("Important")),
+                ),
+            )),
+        )
+
+        assertEquals("Important", PlainTextFormat.project(document))
     }
 }

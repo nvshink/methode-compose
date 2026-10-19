@@ -100,20 +100,19 @@ class EditorSession {
 
 ```kotlin
 sealed interface EditorSelection {
-    data class Text(val anchor: TextPosition, val head: TextPosition) : EditorSelection
+    data class Range(val anchor: DocumentPoint, val head: DocumentPoint) : EditorSelection
     data class Node(val nodeId: NodeId) : EditorSelection
     data class Blocks(val blockIds: List<NodeId>) : EditorSelection
     data object All : EditorSelection
 }
 
-data class TextPosition(
-    val parentId: NodeId,
-    val offset: Int,
-    val pathHint: List<Int> = emptyList(),
-)
+sealed interface DocumentPoint {
+    data class Text(val blockId: NodeId, val offset: Int) : DocumentPoint
+    data class NodeBoundary(val nodeId: NodeId, val edge: Edge) : DocumentPoint
+}
 ```
 
-Stable parent ID является anchor; `pathHint` только ускоряет resolve. Selection поддерживает forward/backward и cross-block ranges. Transaction либо map selection, либо возвращает diagnostic с безопасной fallback position.
+Stable node ID является anchor, а текстовый offset измеряется в UTF-16. `DocumentTextIndex` задаёт порядок точек и виртуальные разделители без общей строки. Selection поддерживает прямые и обратные диапазоны через блоки; transaction либо преобразует его, либо возвращает diagnostic с безопасной fallback position. Для single-host интеграций сохраняется локальный `TextPosition`.
 
 ## 7. Commands, transactions и results
 
@@ -146,10 +145,17 @@ data class EditorChange(
 
 `changedNodeIds` — часть public integration contract: Compose adapter использует её для granular invalidation. Rejected command не меняет revision, document, selection или history.
 
-`TextHost` — общий logical adapter для paragraph, heading, list item и code block.
-`EditorTextController` проходит hosts в document order и предоставляет UI-neutral
-состояние текста. `MethodeBasicTextField` подключает один surface policy, а
-`MethodeTextField` использует тот же controller для heterogeneous document.
+`EditorCommand.Atomic(commands, finalSelection)` объединяет document commands и
+необязательное итоговое направленное выделение в одну revision и запись history.
+`finalSelection` проверяется в полученном документе до публикации snapshot;
+невалидная точка отклоняет весь batch. Вложенные `Atomic`, `SetSelection`, undo
+и redo внутри списка commands запрещены. Rich paste использует `finalSelection`
+для caret после вставленного фрагмента.
+
+`TextHost` остаётся логическим текстовым узлом. `MethodeBasicTextField`
+использует single-host `EditorTextController`; `MethodeTextField` использует
+`DocumentInputController`, единое документное выделение и один platform input
+backend. Блочный renderer не становится отдельным редактируемым полем.
 
 В Compose block-start markers (`# `, `## `, `### `, `1. `, `* `, `- `,
 `[] `, `> `, `" `, ````` и точный `---`) не
@@ -161,7 +167,7 @@ data class EditorChange(
 
 ## 8. History
 
-History хранит accepted local transactions и inverse operations, а не полные Compose buffers. Consecutive typing объединяется по документированному grouping policy; structural commands, selection discontinuity и timeout закрывают group.
+History хранит immutable snapshots до и после accepted local transactions. Compose buffers не входят в history. Consecutive typing объединяется по документированному grouping policy; structural commands, selection discontinuity и timeout закрывают group.
 
 Undo/redo восстанавливает document и selection. Remote transactions, preview operations и rejected commands не входят в local undo stack.
 
@@ -262,8 +268,9 @@ snapshot. Для IME committed одиночный `\n` обрабатывает�
 следующий соседний item того же списка.
 
 `Tab` и `Shift+Tab` перемещают caret между ячейками таблицы в row-major порядке;
-`Tab` после последней ячейки добавляет колонку. Выделение через границу ячеек
-отклоняется.
+`Tab` после последней ячейки добавляет колонку. Внутри таблицы выделение
+проходит через ячейки в этом же порядке и сохраняет сетку при удалении. При
+пересечении внешней границы таблица выделяется как один атомарный узел.
 
 `EditorTextController` — нейтральная прослойка для собственного UI:
 
@@ -279,5 +286,6 @@ controller.applyTextChange(
 ```
 
 `MethodeEditorState` имеет stable identity и является Compose adapter над
-controller. Он хранит только view-only focus/viewport state и per-block
-`TextFieldState`; прямого setter canonical document нет.
+controller. Он хранит только view-only focus/viewport/layout state;
+`TextFieldState` у блоков документного surface отсутствует. Прямого setter
+canonical document нет.

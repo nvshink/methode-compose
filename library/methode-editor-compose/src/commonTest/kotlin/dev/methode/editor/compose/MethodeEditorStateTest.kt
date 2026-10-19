@@ -7,6 +7,11 @@ import dev.methode.editor.core.ChipNode
 import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.EditorCommand
 import dev.methode.editor.core.DispatchResult
+import dev.methode.editor.core.DocumentPoint
+import dev.methode.editor.core.DividerNode
+import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableNode
+import dev.methode.editor.core.TableRow
 import dev.methode.editor.core.EditorSelection
 import dev.methode.editor.core.EditorSession
 import dev.methode.editor.core.BulletListNode
@@ -17,6 +22,7 @@ import dev.methode.editor.core.ParagraphNode
 import dev.methode.editor.core.QuoteNode
 import dev.methode.editor.core.RichTextDocument
 import dev.methode.editor.core.RichTextNode
+import dev.methode.editor.core.EditorTextRange
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
 import dev.methode.editor.core.TodoNode
@@ -40,6 +46,34 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class MethodeEditorStateTest {
+    @Test
+    fun secondaryClickPreservesForwardAndBackwardDocumentRanges() {
+        val first = NodeId("menu-first")
+        val second = NodeId("menu-second")
+        val from = DocumentPoint.Text(first, 1)
+        val to = DocumentPoint.Text(second, 2)
+        for (range in listOf(EditorSelection.Range(from, to), EditorSelection.Range(to, from))) {
+            val state = MethodeEditorState(EditorSession.create(document(first, second), selection = range))
+            state.prepareContextMenuSelection(TextPosition(first, 2))
+            assertEquals(range, state.selection)
+            assertEquals("wo\ntw", state.copySelection()?.plainText)
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun secondaryClickOutsideSelectionMovesOnlyTheCaret() {
+        val first = NodeId("menu-first")
+        val second = NodeId("menu-second")
+        val initial = document(first, second)
+        val state = MethodeEditorState(EditorSession.create(initial,
+            selection = EditorSelection.Range(DocumentPoint.Text(first, 1), DocumentPoint.Text(first, 2))))
+        state.prepareContextMenuSelection(TextPosition(second, 1))
+        assertEquals(EditorSelection.Range(DocumentPoint.Text(second, 1), DocumentPoint.Text(second, 1)), state.selection)
+        assertEquals(initial, state.document)
+        state.dispose()
+    }
+
     @Test
     fun placeholderIsShownOnlyForAnEmptyBlockCaret() {
         val headingId = NodeId("placeholder-heading")
@@ -95,6 +129,146 @@ class MethodeEditorStateTest {
 
         assertEquals(MethodeEditorTextRange(1, 3), assertNotNull(state.blockState(first)).selection.rangeFor(first))
         assertEquals(MethodeEditorTextRange(0, 1), assertNotNull(state.blockState(second)).selection.rangeFor(second))
+    }
+
+    @Test
+    fun documentArrowKeysCrossHostBoundaries() {
+        val first = NodeId("software-first")
+        val second = NodeId("software-second")
+        val state = MethodeEditorState(EditorSession.create(document(first, second), selection = caret(first, 3)))
+
+        state.handleDocumentInputKey(NativeDocumentInputKey.ArrowRight)
+        assertEquals(EditorSelection.Range(DocumentPoint.Text(second, 0), DocumentPoint.Text(second, 0)), state.selection)
+        assertEquals(second, state.focusRequest?.id)
+
+        state.focusBlock(second, 0)
+        state.handleDocumentInputKey(NativeDocumentInputKey.ArrowLeft)
+        assertEquals(EditorSelection.Range(DocumentPoint.Text(first, 3), DocumentPoint.Text(first, 3)), state.selection)
+        assertEquals(first, state.focusRequest?.id)
+        state.dispose()
+    }
+
+    @Test
+    fun staleNativeCallbacksAfterEnterCannotRestoreThePreviousActiveHost() {
+        val first = NodeId("stale-enter-first")
+        val second = NodeId("stale-enter-second")
+        val state = MethodeEditorState(EditorSession.create(
+            document(first, second),
+            selection = EditorSelection.Range(DocumentPoint.Text(first, 3), DocumentPoint.Text(first, 3)),
+        ))
+
+        state.handleDocumentInputKey(NativeDocumentInputKey.Enter)
+        val newCaret = assertIs<EditorSelection.Range>(state.selection).head as DocumentPoint.Text
+        val activeId = state.documentInputController.activeBlockId
+        assertEquals(newCaret.blockId, activeId)
+        assertTrue(activeId != first)
+
+        state.onDocumentSelectionChange(first, TextRange(0))
+        state.onDocumentTextChange(first, "oneNEXT", TextRange(7), composition = null)
+
+        assertEquals(activeId, state.documentInputController.activeBlockId)
+        assertEquals(newCaret.blockId, (state.selection as EditorSelection.Range).head.let { (it as DocumentPoint.Text).blockId })
+        assertEquals(listOf("two", "", "two"), state.document.blocks.map(::textOf))
+        state.dispose()
+    }
+
+    @Test
+    fun nativeSelectionEchoDoesNotCollapseCanonicalCrossHostRange() {
+        val first = NodeId("selection-echo-first")
+        val second = NodeId("selection-echo-second")
+        val selection = EditorSelection.Range(DocumentPoint.Text(first, 1), DocumentPoint.Text(second, 1))
+        val state = MethodeEditorState(EditorSession.create(document(first, second), selection = selection))
+
+        state.onDocumentSelectionChange(second, TextRange(0))
+
+        assertEquals(selection, state.selection)
+        state.dispose()
+    }
+
+    @Test
+    fun typingOverCrossBlockSelectionReplacesTheRangeAndKeepsBlockKinds() {
+        val paragraphId = NodeId("cross-start")
+        val headingId = NodeId("cross-middle")
+        val endId = NodeId("cross-end")
+        val initial = RichTextDocument(
+            DocumentId("cross-edit-document"),
+            listOf(
+                ParagraphNode(paragraphId, listOf(TextNode("alpha"))),
+                HeadingNode(headingId, 2, listOf(TextNode("middle"))),
+                ParagraphNode(endId, listOf(TextNode("omega"))),
+            ),
+        )
+
+        listOf(false, true).forEach { backward ->
+            val start = TextPosition(paragraphId, 1)
+            val end = TextPosition(endId, 2)
+            val selection = if (backward) EditorSelection.Text(end, start) else EditorSelection.Text(start, end)
+            val state = MethodeEditorState(EditorSession.create(initial, selection = selection))
+            val inputId = if (backward) paragraphId else endId
+            val nextText = if (backward) "aX" else "Xega"
+            val nextCaret = if (backward) TextRange(2) else TextRange(1)
+            state.onFocusChanged(inputId, focused = true)
+
+            assertTrue(state.onTextFieldChange(inputId, nextText, nextCaret, composing = false))
+
+            assertEquals("aX", textOf(state.document.blocks[0]))
+            assertEquals(HeadingNode(headingId, 2), state.document.blocks[1])
+            assertEquals("ega", textOf(state.document.blocks[2]))
+            assertEquals(caret(paragraphId, 2), state.selection)
+            assertEquals(paragraphId, state.focusRequest?.id)
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun clipboardPasteReplacesACrossBlockSelection() {
+        val firstId = NodeId("paste-first")
+        val middleId = NodeId("paste-middle")
+        val lastId = NodeId("paste-last")
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(
+                    DocumentId("cross-paste-document"),
+                    listOf(
+                        ParagraphNode(firstId, listOf(TextNode("alpha"))),
+                        HeadingNode(middleId, 2, listOf(TextNode("middle"))),
+                        ParagraphNode(lastId, listOf(TextNode("omega"))),
+                    ),
+                ),
+                selection = EditorSelection.Text(TextPosition(firstId, 1), TextPosition(lastId, 2)),
+            ),
+        )
+
+        assertIs<DispatchResult.Applied>(state.paste(MethodeEditorClipboardContent(plainText = "X")))
+
+        assertEquals("aX", textOf(state.document.blocks[0]))
+        assertEquals("", textOf(state.document.blocks[1]))
+        assertEquals("ega", textOf(state.document.blocks[2]))
+        assertEquals(caret(firstId, 2), state.selection)
+        state.dispose()
+    }
+
+    @Test
+    fun focusBlockSelectsTheTargetAndPublishesAFocusRequest() {
+        val paragraphId = NodeId("focus-paragraph")
+        val headingId = NodeId("focus-heading")
+        val state = MethodeEditorState(
+            EditorSession.create(
+                RichTextDocument(
+                    DocumentId("focus-document"),
+                    listOf(
+                        ParagraphNode(paragraphId, listOf(TextNode("before"))),
+                        HeadingNode(headingId, 2, listOf(TextNode("Target"))),
+                    ),
+                ),
+                selection = caret(paragraphId, 0),
+            ),
+        )
+
+        assertIs<DispatchResult.Applied>(state.focusBlock(headingId))
+        assertEquals(EditorSelection.Range(DocumentPoint.Text(headingId, 0), DocumentPoint.Text(headingId, 0)), state.selection)
+        assertEquals(headingId, state.focusRequest?.id)
+        state.dispose()
     }
 
     @Test
@@ -185,6 +359,152 @@ class MethodeEditorStateTest {
     }
 
     @Test
+    fun backwardDocumentRangeClipboardPasteSplicesBothParagraphEdgesAndUndoesOnce() {
+        val first = NodeId("splice-first")
+        val second = NodeId("splice-second")
+        val firstSelected = ", edit, select, format and export this document."
+        val secondSelected = "First block"
+        val original = RichTextDocument(DocumentId("splice-doc"), listOf(
+            ParagraphNode(first, listOf(
+                TextNode("Open"),
+                TextNode(firstSelected, listOf(dev.methode.editor.core.Bold)),
+            )),
+            ParagraphNode(second, listOf(
+                TextNode(secondSelected, listOf(dev.methode.editor.core.Italic)),
+                TextNode(" for the list scenario."),
+            )),
+        ))
+        val state = MethodeEditorState(EditorSession.create(original, selection = EditorSelection.Range(
+            DocumentPoint.Text(second, secondSelected.length),
+            DocumentPoint.Text(first, 4),
+        )))
+
+        val copied = assertNotNull(state.copySelection())
+        assertEquals("$firstSelected\n$secondSelected", copied.plainText)
+        assertEquals(DispatchResult.Applied::class, state.deleteSelection()::class)
+        assertEquals("Open for the list scenario.", text(state.document))
+
+        val beforePasteRevision = state.snapshot.revision
+        assertEquals(DispatchResult.Applied::class, state.paste(copied)::class)
+        assertEquals(beforePasteRevision + 1, state.snapshot.revision)
+        assertEquals(2, state.document.blocks.size)
+        val restoredFirst = assertIs<ParagraphNode>(state.document.blocks[0])
+        val restoredSecond = assertIs<ParagraphNode>(state.document.blocks[1])
+        assertEquals("Open$firstSelected", textOf(restoredFirst))
+        assertEquals("$secondSelected for the list scenario.", textOf(restoredSecond))
+        assertEquals(listOf(dev.methode.editor.core.Bold), (restoredFirst.content[1] as TextNode).marks)
+        assertEquals(listOf(dev.methode.editor.core.Italic), (restoredSecond.content[0] as TextNode).marks)
+        val caret = assertIs<EditorSelection.Range>(state.selection)
+        assertEquals(caret.anchor, caret.head)
+        assertEquals(DocumentPoint.Text(restoredSecond.id, secondSelected.length), caret.head)
+
+        assertEquals(DispatchResult.Applied::class, state.undo()::class)
+        assertEquals(1, state.document.blocks.size)
+        assertEquals("Open for the list scenario.", text(state.document))
+        state.dispose()
+    }
+
+    @Test
+    fun richPasteKeepsToggleChildrenBetweenTheRetainedParagraphEdges() {
+        val target = NodeId("toggle-paste-target")
+        val child = NodeId("toggle-paste-child")
+        val state = MethodeEditorState(EditorSession.create(
+            RichTextDocument(DocumentId("toggle-paste-doc"), listOf(ParagraphNode(target, listOf(TextNode("ab"))))),
+            selection = EditorSelection.Range(DocumentPoint.Text(target, 1), DocumentPoint.Text(target, 1)),
+        ))
+        val toggle = ToggleNode(NodeId("toggle-paste-source"), listOf(TextNode("Header")),
+            listOf(ParagraphNode(child, listOf(TextNode("Child")))))
+
+        assertIs<DispatchResult.Applied>(state.paste(MethodeEditorClipboardContent(
+            fragment = MethodeEditorFragment(listOf(toggle)), plainText = "Header\nChild",
+        )))
+
+        assertEquals(3, state.document.blocks.size)
+        assertEquals("a", textOf(state.document.blocks.first()))
+        val pasted = assertIs<ToggleNode>(state.document.blocks[1])
+        assertEquals("Header", pasted.content.joinToString("") { textOf(it) })
+        val pastedChild = assertIs<ParagraphNode>(pasted.children.single())
+        assertEquals("Child", textOf(pastedChild))
+        assertNotEquals(child, pastedChild.id)
+        assertEquals("b", textOf(state.document.blocks.last()))
+        assertEquals(1L, state.snapshot.revision)
+        assertIs<DispatchResult.Applied>(state.undo())
+        assertEquals("ab", textOf(state.document.blocks.single()))
+        state.dispose()
+    }
+
+    @Test
+    fun richPasteAtAtomicAfterBoundaryInsertsAfterTheAtom() {
+        val atom = NodeId("paste-after-divider")
+        val boundary = DocumentPoint.NodeBoundary(atom, DocumentPoint.Edge.AFTER)
+        val state = MethodeEditorState(EditorSession.create(
+            RichTextDocument(DocumentId("paste-after-doc"), listOf(DividerNode(atom))),
+            selection = EditorSelection.Range(boundary, boundary),
+        ))
+
+        assertIs<DispatchResult.Applied>(state.paste(MethodeEditorClipboardContent(
+            fragment = MethodeEditorFragment(listOf(ParagraphNode(NodeId("paste-after-source"), listOf(TextNode("after"))))),
+            plainText = "after",
+        )))
+
+        assertIs<DividerNode>(state.document.blocks.first())
+        assertEquals("after", textOf(state.document.blocks.last()))
+        assertEquals(1L, state.snapshot.revision)
+        state.dispose()
+    }
+
+    @Test
+    fun backwardCrossWrapperClipboardKeepsListAndQuoteStructure() {
+        val paragraphId = NodeId("clip-list-paragraph")
+        val outsideId = NodeId("clip-outside-paragraph")
+        val document = RichTextDocument(DocumentId("clip-wrapper-doc"), listOf(
+            QuoteNode(NodeId("clip-quote"), listOf(
+                BulletListNode(NodeId("clip-list"), listOf(
+                    ListItemNode(NodeId("clip-item"), listOf(
+                        ParagraphNode(paragraphId, listOf(TextNode("alpha", listOf(dev.methode.editor.core.Bold)))),
+                    )),
+                )),
+            )),
+            ParagraphNode(outsideId, listOf(TextNode("after"))),
+        ))
+        val state = MethodeEditorState(EditorSession.create(document, selection = EditorSelection.Range(
+            DocumentPoint.Text(outsideId, 2),
+            DocumentPoint.Text(paragraphId, 2),
+        )))
+
+        val fragment = assertNotNull(state.copySelection()).fragment
+        val quote = assertIs<QuoteNode>(assertNotNull(fragment).blocks.first())
+        val list = assertIs<BulletListNode>(quote.children.first())
+        val item = list.items.single()
+        assertEquals("pha", textOf(item.content.single()))
+        val selectedText = ((item.content.single() as ParagraphNode).content.single() as TextNode)
+        assertEquals(listOf(dev.methode.editor.core.Bold), selectedText.marks)
+        assertEquals("af", textOf(assertNotNull(fragment.blocks.getOrNull(1))))
+        state.dispose()
+    }
+
+    @Test
+    fun clipboardSlicesNestedTableCellsAndPreservesTheGrid() {
+        val first = NodeId("clip-cell-first")
+        val second = NodeId("clip-cell-second")
+        val table = TableNode(NodeId("clip-inner-table"), listOf(TableRow(listOf(
+            TableCell(listOf(ParagraphNode(first, listOf(TextNode("abc"))))),
+            TableCell(listOf(ParagraphNode(second, listOf(TextNode("def"))))),
+        ))))
+        val state = MethodeEditorState(EditorSession.create(
+            RichTextDocument(DocumentId("clip-table-doc"), listOf(table)),
+            selection = EditorSelection.Range(DocumentPoint.Text(second, 2), DocumentPoint.Text(first, 1)),
+        ))
+
+        val copied = assertNotNull(state.copySelection())
+        val fragmentTable = assertIs<TableNode>(assertNotNull(copied.fragment).blocks.single())
+        assertEquals("bc", textOf(fragmentTable.rows.single().cells[0].blocks.single()))
+        assertEquals("de", textOf(fragmentTable.rows.single().cells[1].blocks.single()))
+        assertEquals("bc\tde", copied.plainText)
+        state.dispose()
+    }
+
+    @Test
     fun basicSurfaceRejectsIndependentBlocksAndCrossHostDeletion() {
         val first = NodeId("p1")
         val second = NodeId("p2")
@@ -222,6 +542,150 @@ class MethodeEditorStateTest {
         state.insertChip(ChipDefinition(TypeId("app:user"), "42", "Ada"))
         val withChip = (state.document.blocks.single() as ParagraphNode).content
         assertTrue(withChip.any { it is ChipNode })
+        state.dispose()
+    }
+
+    @Test
+    fun documentInputMarkdownAndCompositionUseTheSharedRangeController() {
+        val id = NodeId("doc-input")
+        val state = MethodeEditorState(EditorSession.create(
+            RichTextDocument(DocumentId("doc-input-document"), listOf(ParagraphNode(id))),
+            selection = EditorSelection.Range(DocumentPoint.Text(id, 0), DocumentPoint.Text(id, 0)),
+        ))
+        state.onDocumentTextChange(id, "**bold**", TextRange(8), null)
+        assertEquals(listOf(TextNode("bold", listOf(dev.methode.editor.core.Bold))),
+            (state.document.blocks.single() as ParagraphNode).content)
+        assertEquals(0, state.retainedTextBufferCount)
+
+        state.focusBlock(id, 4)
+        state.onDocumentTextChange(id, "bold!", TextRange(5), TextRange(4, 5))
+        val projection = assertNotNull(state.blockState(id)?.composition)
+        assertEquals(id, projection.blockId)
+        assertEquals("bold!", projection.text)
+        assertEquals(MethodeEditorTextRange(4, 5), projection.range)
+        assertEquals("bold", text(state.document))
+        state.dispose()
+    }
+
+    @Test
+    fun crossBlockCompositionPreviewProjectsTransientUnderlineAndCaret() {
+        val first = NodeId("composition-first")
+        val second = NodeId("composition-second")
+        val state = MethodeEditorState(EditorSession.create(
+            RichTextDocument(DocumentId("composition-preview-doc"), listOf(
+                ParagraphNode(first, listOf(TextNode("abc"))),
+                ParagraphNode(second, listOf(TextNode("def"))),
+            )),
+            selection = EditorSelection.Range(DocumentPoint.Text(first, 1), DocumentPoint.Text(second, 2)),
+        ))
+
+        state.onDocumentTextChange(second, "dXf", TextRange(2), TextRange(1, 2))
+
+        val projection = state.compositionProjection()
+        assertNotNull(projection)
+        assertEquals(first, projection.blockId)
+        assertEquals(MethodeEditorTextRange(1, 2), projection.range)
+        assertEquals(2, projection.caretOffset)
+        assertEquals("abc", textOf(state.document.blocks.first()))
+        assertEquals("aXf", textOf((state.documentInputController.compositionPreviewDocument
+            ?: error("missing preview")).blocks.first()))
+        state.dispose()
+    }
+
+    @Test
+    fun documentSoftImeEnterReplacesRangeAndSplitsInOneUndoStep() {
+        val id = NodeId("soft-enter")
+        val start = DocumentPoint.Text(id, 1)
+        val end = DocumentPoint.Text(id, 3)
+        val state = MethodeEditorState(EditorSession.create(
+            RichTextDocument(DocumentId("soft-enter-doc"), listOf(ParagraphNode(id, listOf(TextNode("abcd"))))),
+            selection = EditorSelection.Range(start, end),
+        ))
+
+        state.onDocumentTextChange(id, "ad\n", TextRange(2), null)
+
+        assertEquals(1L, state.snapshot.revision)
+        assertEquals(listOf("ad", ""), state.document.blocks.map(::textOf))
+        assertEquals(0, state.retainedTextBufferCount)
+        assertIs<DispatchResult.Applied>(state.undo())
+        assertEquals(listOf("abcd"), state.document.blocks.map(::textOf))
+        state.dispose()
+    }
+
+    @Test
+    fun documentArrowAndDeletionKeepEmojiAndAtomicBoundariesAddressable() {
+        val first = NodeId("keys-first")
+        val divider = NodeId("keys-divider")
+        val last = NodeId("keys-last")
+        val initial = RichTextDocument(DocumentId("keys-doc"), listOf(
+            ParagraphNode(first, listOf(TextNode("A😀B"))),
+            DividerNode(divider),
+            ParagraphNode(last, listOf(TextNode("tail"))),
+        ))
+        val state = MethodeEditorState(EditorSession.create(initial, selection = EditorSelection.Range(
+            DocumentPoint.Text(first, 3), DocumentPoint.Text(first, 3),
+        )))
+
+        state.handleDocumentInputKey(NativeDocumentInputKey.ArrowLeft)
+        assertEquals(EditorSelection.Range(DocumentPoint.Text(first, 1), DocumentPoint.Text(first, 1)), state.selection)
+        state.handleDocumentInputKey(NativeDocumentInputKey.Backspace)
+        assertEquals("😀B", textOf(state.document.blocks.first()))
+
+        state.setDocumentSelection(DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.BEFORE),
+            DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.BEFORE))
+        state.handleDocumentInputKey(NativeDocumentInputKey.ArrowRight, NativeDocumentInputModifiers(shift = true))
+        assertEquals(EditorSelection.Range(
+            DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.BEFORE),
+            DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.AFTER),
+        ), state.selection)
+        state.dispose()
+    }
+
+    @Test
+    fun documentEnterAtAtomicBoundaryCreatesParagraphInOneUndoStep() {
+        val divider = NodeId("enter-divider")
+        val document = RichTextDocument(DocumentId("enter-atomic-doc"), listOf(DividerNode(divider)))
+        val state = MethodeEditorState(EditorSession.create(document, selection = EditorSelection.Range(
+            DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.AFTER),
+            DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.AFTER),
+        )))
+
+        state.handleDocumentInputKey(NativeDocumentInputKey.Enter)
+
+        assertTrue(state.document.blocks.any { it is ParagraphNode })
+        assertIs<DispatchResult.Applied>(state.undo())
+        assertEquals(listOf(divider), state.document.blocks.map { it.id })
+        state.dispose()
+    }
+
+    @Test
+    fun crossTableRangeProjectsTheTableAsOneSelectedAtomicBlock() {
+        val before = NodeId("range-before")
+        val tableId = NodeId("range-table")
+        val cellA = NodeId("range-cell-a")
+        val cellB = NodeId("range-cell-b")
+        val after = NodeId("range-after")
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("range-table-doc"), listOf(
+                ParagraphNode(before, listOf(TextNode("before"))),
+                TableNode(tableId, listOf(TableRow(listOf(
+                    TableCell(listOf(ParagraphNode(cellA, listOf(TextNode("a"))))),
+                    TableCell(listOf(ParagraphNode(cellB, listOf(TextNode("b"))))),
+                )))),
+                ParagraphNode(after, listOf(TextNode("after"))),
+            )),
+            selection = EditorSelection.Range(DocumentPoint.Text(before, 2), DocumentPoint.Text(after, 3)),
+        )
+        val state = MethodeEditorState(session)
+        assertEquals(MethodeEditorTextRange(2, 6), state.blockState(before)?.selection?.rangeFor(before))
+        assertTrue(state.blockState(tableId)?.selection?.isSelected == true)
+        assertEquals(MethodeEditorTextRange(0, 3), state.blockState(after)?.selection?.rangeFor(after))
+
+        val copied = assertNotNull(state.copySelection())
+        assertTrue(copied.plainText.contains("a\tb"))
+        assertTrue(copied.fragment?.blocks?.any { it is TableNode } == true)
+        assertIs<DispatchResult.Applied>(state.paste(copied))
+        assertTrue(state.document.blocks.any { it is TableNode })
         state.dispose()
     }
 
@@ -552,7 +1016,7 @@ class MethodeEditorStateTest {
             )
             state.textBlockState(id)
 
-            assertTrue(state.handleEnter(id))
+            state.handleDocumentInputKey(NativeDocumentInputKey.Enter)
             assertEquals(2, state.document.blocks.size)
             assertCurrent(state.document.blocks[0])
             assertIs<ParagraphNode>(state.document.blocks[1])

@@ -56,6 +56,17 @@ encoder пишет только v1, а decoder отклоняет неподде
 
 Malformed core node является invalid document, а не unknown extension.
 
+Schema-declared `ExtensionTextNode` values use an explicit `editorRole: "text-block"`
+marker in canonical JSON. The envelope retains the extension type and id, editable
+inline `content`, string `attributes`, and split/merge policy names. Omitted
+split and merge policies default to `REJECT`, matching the core model. Decoding
+requires the caller's compiled schema to declare the extension block and its
+allowed children; unknown types are not silently promoted to editable blocks.
+Extension marks use their namespaced type and a nested string-valued `attributes`
+object. Attribute keys are emitted in sorted order for deterministic output. Plain-text projection
+includes an editable extension block's inline text and drops its formatting and
+attributes.
+
 ## 6. Migrations
 
 Migration registry строит непрерывный путь к current version. Migration pure, deterministic, bounded, KMP-safe и имеет old→new fixture. Новая версия читает поддержанные старые versions и пишет только current version.
@@ -75,6 +86,8 @@ Plain-text projection выполняется только явно: каждый
 `- `, ordered lists — `${start}. `; вложенный content получает два пробела
 отступа, marks не сериализуются. Quote использует `> ` для каждого блока,
 таблица — pipe-строки; символ `|` в содержимом ячейки экранируется как `\|`.
+Schema-declared editable extension blocks contribute their inline text to this
+projection; their attributes and custom marks are omitted.
 
 Полный Markdown parser/exporter не входит в этот контракт. Старый JSON quote с
 полем `content` намеренно отклоняется; миграция для него не добавляется.

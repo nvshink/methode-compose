@@ -3,6 +3,7 @@ package dev.methode.editor.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class RichTextModelTest {
@@ -48,9 +49,26 @@ class RichTextModelTest {
         val once = DocumentNormalizer.normalize(document).document
         val twice = DocumentNormalizer.normalize(once).document
         assertEquals(once, twice)
-        assertEquals(NodeId("heading-1"), (once.blocks.single() as HeadingNode).id)
-        assertEquals(6, (once.blocks.single() as HeadingNode).level)
-        assertEquals("ab", ((once.blocks.single() as HeadingNode).content.single() as TextNode).text)
+        assertEquals(NodeId("heading-1"), (once.blocks.first() as HeadingNode).id)
+        assertEquals(6, (once.blocks.first() as HeadingNode).level)
+        assertEquals("ab", ((once.blocks.first() as HeadingNode).content.single() as TextNode).text)
+        assertTrue(once.blocks.last() is ParagraphNode)
+        assertTrue((once.blocks.last() as ParagraphNode).content.isEmpty())
+    }
+
+    @Test
+    fun normalizationAddsOnlyOneCollisionFreeTrailingParagraph() {
+        val document = RichTextDocument(
+            DocumentId("doc"),
+            listOf(
+                ParagraphNode(NodeId("doc-paragraph"), listOf(TextNode("content"))),
+            ),
+        )
+
+        val normalized = document.normalize().document
+
+        assertEquals(listOf(NodeId("doc-paragraph"), NodeId("doc-paragraph-1")), normalized.blocks.map { it.id })
+        assertTrue((normalized.blocks.last() as ParagraphNode).content.isEmpty())
     }
 
     @Test
@@ -155,6 +173,25 @@ class RichTextModelTest {
     }
 
     @Test
+    fun normalizerAdaptsLegacyBlockUnknownNodeWithoutLosingItsEnvelope() {
+        val legacy = UnknownNode(
+            NodeId("legacy-block"),
+            TypeId("vendor:legacy-block"),
+            "{\"id\":\"legacy-block\",\"type\":\"vendor:legacy-block\",\"opaque\":true}",
+        )
+        val source = RichTextDocument(
+            id = DocumentId("legacy-unknown"),
+            root = DocumentNode(listOf(legacy)),
+        )
+
+        val normalized = DocumentNormalizer.normalize(source, ensureTrailingParagraph = false).document
+        val adapted = assertIs<UnknownBlockNode>(normalized.blocks.single())
+        assertEquals(legacy.id, adapted.id)
+        assertEquals(legacy.type, adapted.type)
+        assertEquals(legacy.rawJson, adapted.rawJson)
+    }
+
+    @Test
     fun unknownNodeWithMalformedPayloadIsInvalidInsteadOfDropped() {
         val document = RichTextDocument(
             id = DocumentId("doc-1"),
@@ -165,6 +202,6 @@ class RichTextModelTest {
 
         val result = SchemaValidator.validate(document)
         assertTrue(result.diagnostics.any { it.code == DiagnosticCode.MALFORMED_UNKNOWN_EXTENSION })
-        assertEquals("not-json", (DocumentNormalizer.normalize(document).document.root.content.single() as UnknownNode).rawJson)
+        assertEquals("not-json", (DocumentNormalizer.normalize(document).document.root.content.first() as OpaqueNode).rawJson)
     }
 }

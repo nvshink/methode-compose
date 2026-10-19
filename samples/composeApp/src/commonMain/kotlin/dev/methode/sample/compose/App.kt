@@ -9,13 +9,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,6 +65,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.methode.editor.compose.MethodeBasicTextField
 import dev.methode.editor.compose.MethodeEditorClipboardAdapter
@@ -69,6 +77,7 @@ import dev.methode.editor.compose.MethodeTextField
 import dev.methode.editor.compose.rememberMethodeBasicTextFieldState
 import dev.methode.editor.compose.rememberMethodeTextFieldState
 import dev.methode.editor.core.BlockNode
+import dev.methode.editor.core.BuiltInTypes
 import dev.methode.editor.core.Bold
 import dev.methode.editor.core.BulletListNode
 import dev.methode.editor.core.ChipDefinition
@@ -77,9 +86,13 @@ import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.DocumentId
 import dev.methode.editor.core.DocumentNode
 import dev.methode.editor.core.DividerNode
+import dev.methode.editor.core.DispatchResult
 import dev.methode.editor.core.EditorCommand
 import dev.methode.editor.core.EditorSelection
+import dev.methode.editor.core.DocumentPoint
+import dev.methode.editor.core.DocumentTextIndex
 import dev.methode.editor.core.HeadingNode
+import dev.methode.editor.core.HeadingTreeNode
 import dev.methode.editor.core.InlineCode
 import dev.methode.editor.core.Italic
 import dev.methode.editor.core.ListItemNode
@@ -97,6 +110,7 @@ import dev.methode.editor.core.TextPosition
 import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
+import dev.methode.editor.core.headingTree
 import dev.methode.editor.core.textHosts
 import dev.methode.editor.format.json.CanonicalJsonFormat
 import dev.methode.editor.format.text.PlainTextFormat
@@ -125,6 +139,16 @@ private enum class DisplayMode(val title: String) {
     TEXT("Text"),
 }
 
+private enum class TurnIntoType(val title: String, val type: TypeId) {
+    PARAGRAPH("Paragraph", BuiltInTypes.paragraph),
+    HEADING("Heading", BuiltInTypes.heading),
+    CODE("Code block", BuiltInTypes.codeBlock),
+    TODO("Todo", BuiltInTypes.todo),
+    TOGGLE("Toggle", BuiltInTypes.toggle),
+    QUOTE("Quote", BuiltInTypes.quote),
+    DIVIDER("Divider", BuiltInTypes.divider),
+}
+
 @Composable
 fun App() {
     var tab by remember { mutableStateOf(SurfaceTab.DOCUMENT) }
@@ -132,10 +156,15 @@ fun App() {
     var generation by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf("Document opened") }
     var clipboard by remember { mutableStateOf<MethodeEditorClipboardContent?>(null) }
-    val platformClipboard = remember { SampleClipboardAdapter { clipboard = it } }
+    val systemClipboard = LocalClipboardManager.current
+    val platformClipboard = remember(systemClipboard) { SampleClipboardAdapter(systemClipboard) { clipboard = it } }
     val presetDocument = remember(generation) { sampleDocument() }
     val documentState = key(generation) {
-        rememberMethodeTextFieldState(presetDocument, initialSelection(presetDocument))
+        rememberMethodeTextFieldState(
+            presetDocument,
+            initialSelection(presetDocument),
+            clipboardCodec = CanonicalJsonFormat,
+        )
     }
     val basicState = key(generation) {
         rememberMethodeBasicTextFieldState(
@@ -143,14 +172,13 @@ fun App() {
             chips = sampleChips(),
         )
     }
-    val activeState = if (tab == SurfaceTab.DOCUMENT) documentState.editor else basicState.editor
+    val activeDocument = if (tab == SurfaceTab.DOCUMENT) documentState.editor.document else basicState.content
+    val activeSnapshot = if (tab == SurfaceTab.DOCUMENT) documentState.editor.snapshot else basicState.snapshot
 
-    DisposableEffect(documentState.editor, basicState.editor, platformClipboard) {
+    DisposableEffect(documentState.editor, platformClipboard) {
         documentState.editor.setClipboardAdapter(platformClipboard)
-        basicState.editor.setClipboardAdapter(platformClipboard)
         onDispose {
             documentState.editor.setClipboardAdapter(null)
-            basicState.editor.setClipboardAdapter(null)
         }
     }
 
@@ -162,34 +190,54 @@ fun App() {
     }
 
     fun selectAll() {
-        val hosts = activeState.document.textHosts()
-        val first = hosts.firstOrNull() ?: return
-        val last = hosts.lastOrNull() ?: return
-        activeState.setSelection(EditorSelection.Text(TextPosition(first.id, 0), TextPosition(last.id, last.text.length)))
-        status = "Selected ${hosts.size} text hosts"
+        if (tab == SurfaceTab.DOCUMENT) {
+            val index = DocumentTextIndex(documentState.editor.document)
+            val start = index.pointAt(0) ?: return
+            val end = index.pointAt(index.length) ?: return
+            documentState.editor.dispatch(EditorCommand.SetSelection(EditorSelection.Range(start, end)))
+            status = "Selected document"
+        } else {
+            val hosts = basicState.content.textHosts()
+            val first = hosts.firstOrNull() ?: return
+            val last = hosts.lastOrNull() ?: return
+            basicState.setSelection(EditorSelection.Text(TextPosition(first.id, 0), TextPosition(last.id, last.text.length)))
+            status = "Selected ${hosts.size} text hosts"
+        }
     }
 
     fun copy() {
-        activeState.copySelection()?.let {
+        if (tab != SurfaceTab.DOCUMENT) {
+            status = "Basic surface uses the platform text-field clipboard"
+            return
+        }
+        documentState.editor.copySelection()?.let {
             platformClipboard.write(it)
             status = "Copied ${it.plainText.length} characters"
         } ?: run { status = "Select text before copying" }
     }
 
     fun paste() {
-        val content = clipboard ?: platformClipboard.read()
+        if (tab != SurfaceTab.DOCUMENT) {
+            status = "Basic surface uses the platform text-field clipboard"
+            return
+        }
+        val content = platformClipboard.read() ?: clipboard
         if (content == null) status = "Copy something before pasting"
         else {
-            activeState.paste(content)
+            documentState.editor.paste(content)
             status = "Pasted content"
         }
     }
 
     fun toggleList(ordered: Boolean) {
-        val selected = selectedTopLevelBlockIds(activeState)
+        if (tab != SurfaceTab.DOCUMENT) {
+            status = "Lists require the document surface"
+            return
+        }
+        val selected = selectedTopLevelBlockIds(documentState.editor)
         if (selected.isEmpty()) status = "Place the caret in a text block first"
         else {
-            val result = activeState.wrapInList(selected, ordered)
+            val result = documentState.editor.wrapInList(selected, ordered)
             status = if (result is dev.methode.editor.core.DispatchResult.Applied) {
                 if (ordered) "Numbered list applied" else "Bullet list applied"
             } else {
@@ -206,14 +254,14 @@ fun App() {
 
     fun insertBlock(type: NewBlockType) {
         if (tab != SurfaceTab.DOCUMENT) return
-        val selection = activeState.selection as? EditorSelection.Text ?: return
-        val current = topLevelBlockIndex(activeState.document, selection.head.parentId)
+        val currentId = documentState.editor.selection.textHeadId() ?: return
+        val current = topLevelBlockIndex(documentState.editor.document, currentId)
         if (current < 0) {
             status = "Place the caret in a document block first"
             return
         }
-        val block = newBlock(type, activeState.snapshot.revision)
-        val result = activeState.dispatch(EditorCommand.InsertBlock(block, current + 1))
+        val block = newBlock(type, documentState.editor.snapshot.revision)
+        val result = documentState.editor.dispatch(EditorCommand.InsertBlock(block, current + 1))
         status = when (result) {
             is dev.methode.editor.core.DispatchResult.Applied -> "Added ${type.title}"
             is dev.methode.editor.core.DispatchResult.Rejected -> result.reason.message
@@ -221,18 +269,20 @@ fun App() {
     }
 
     fun deleteBlock() {
-        val id = (activeState.selection as? EditorSelection.Text)?.head?.parentId
+        if (tab != SurfaceTab.DOCUMENT) return
+        val id = documentState.editor.selection.textHeadId()
         if (id == null) {
             status = "Place the caret in a block first"
             return
         }
-        val result = activeState.deleteBlock(id)
+        val result = documentState.editor.deleteBlock(id)
         status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Block deleted" else "Could not delete this block"
     }
 
     fun indentBlock() {
-        val id = (activeState.selection as? EditorSelection.Text)?.head?.parentId ?: return
-        status = if (activeState.indentBlock(id) is dev.methode.editor.core.DispatchResult.Applied) {
+        if (tab != SurfaceTab.DOCUMENT) return
+        val id = documentState.editor.selection.textHeadId() ?: return
+        status = if (documentState.editor.indentBlock(id) is dev.methode.editor.core.DispatchResult.Applied) {
             "Block indented"
         } else {
             "Block cannot be indented here"
@@ -240,8 +290,9 @@ fun App() {
     }
 
     fun outdentBlock() {
-        val id = (activeState.selection as? EditorSelection.Text)?.head?.parentId ?: return
-        status = if (activeState.outdentBlock(id) is dev.methode.editor.core.DispatchResult.Applied) {
+        if (tab != SurfaceTab.DOCUMENT) return
+        val id = documentState.editor.selection.textHeadId() ?: return
+        status = if (documentState.editor.outdentBlock(id) is dev.methode.editor.core.DispatchResult.Applied) {
             "Block outdented"
         } else {
             "Block cannot be outdented here"
@@ -256,8 +307,22 @@ fun App() {
                         title = { Text("Methode Editor sample") },
                         actions = {
                             DisplayModeMenu(displayMode) { displayMode = it }
-                            ToolbarIconButton(Icons.AutoMirrored.Filled.Undo, "Undo", activeState.canUndo) { activeState.undo(); status = "Undo" }
-                            ToolbarIconButton(Icons.AutoMirrored.Filled.Redo, "Redo", activeState.canRedo) { activeState.redo(); status = "Redo" }
+                            ToolbarIconButton(
+                                Icons.AutoMirrored.Filled.Undo,
+                                "Undo",
+                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.canUndo else basicState.canUndo,
+                            ) {
+                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.undo() else basicState.undo()
+                                status = "Undo"
+                            }
+                            ToolbarIconButton(
+                                Icons.AutoMirrored.Filled.Redo,
+                                "Redo",
+                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.canRedo else basicState.canRedo,
+                            ) {
+                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.redo() else basicState.redo()
+                                status = "Redo"
+                            }
                         },
                     )
                     TabRow(selectedTabIndex = tab.ordinal) {
@@ -267,7 +332,10 @@ fun App() {
                     }
                     if (displayMode == DisplayMode.EDITOR) {
                         EditorToolbar(
-                            editor = activeState,
+                            activeMarks = activeSnapshot.activeMarks,
+                            onToggleMark = { mark ->
+                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.toggleMark(mark) else basicState.toggleMark(mark)
+                            },
                             documentSurface = tab == SurfaceTab.DOCUMENT,
                             onOpen = ::openPresets,
                             onStatus = { status = it },
@@ -281,12 +349,16 @@ fun App() {
                             onIndentBlock = ::indentBlock,
                             onOutdentBlock = ::outdentBlock,
                         )
+                        if (tab == SurfaceTab.DOCUMENT) {
+                            HeadingOutlineBar(documentState.editor, onStatus = { status = it })
+                        }
                     }
                 }
             },
         ) { paddingValues ->
             Column(
-                modifier = Modifier.fillMaxSize().padding(paddingValues).padding(16.dp),
+                modifier = Modifier.fillMaxSize().padding(paddingValues)
+                    .consumeWindowInsets(paddingValues).imePadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (displayMode == DisplayMode.EDITOR) {
@@ -305,12 +377,21 @@ fun App() {
                             documentState,
                             Modifier.fillMaxWidth().weight(1f),
                             quoteBackgroundColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            blockMenu = { block, dismiss ->
+                                BlockContextMenu(documentState.editor, block, dismiss) { status = it }
+                            },
+                            onBlockMove = { result ->
+                                status = when (result) {
+                                    is dev.methode.editor.core.DispatchResult.Applied -> "Block moved"
+                                    is dev.methode.editor.core.DispatchResult.Rejected -> result.reason.message
+                                }
+                            },
                         )
                     } else {
                         MethodeBasicTextField(basicState, Modifier.fillMaxWidth().weight(1f))
                     }
-                    DisplayMode.JSON -> PreviewText(CanonicalJsonFormat.encode(activeState.document))
-                    DisplayMode.TEXT -> PreviewText(PlainTextFormat.encode(activeState.document))
+                    DisplayMode.JSON -> PreviewText(CanonicalJsonFormat.encode(activeDocument))
+                    DisplayMode.TEXT -> PreviewText(PlainTextFormat.encode(activeDocument))
                 }
             }
         }
@@ -318,8 +399,85 @@ fun App() {
 }
 
 @Composable
+private fun HeadingOutlineBar(editor: MethodeEditorState, onStatus: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val headings = editor.document.headingTree()
+
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        ) {
+            TextButton(onClick = { expanded = true }) {
+                Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Оглавление")
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.widthIn(min = 240.dp, max = 380.dp),
+            ) {
+                if (headings.isEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("В документе нет заголовков") },
+                        onClick = { expanded = false },
+                        enabled = false,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        HeadingOutlineItems(headings, onClick = { heading ->
+                            expanded = false
+                            val result = editor.focusBlock(heading.id)
+                            onStatus(
+                                if (result is DispatchResult.Applied) {
+                                    "Переход к ${heading.title.ifBlank { "Без названия" }}"
+                                } else {
+                                    "Не удалось найти заголовок"
+                                },
+                            )
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeadingOutlineItems(
+    headings: List<HeadingTreeNode>,
+    depth: Int = 0,
+    onClick: (HeadingTreeNode) -> Unit,
+) {
+    headings.forEach { heading ->
+        DropdownMenuItem(
+            modifier = Modifier.padding(start = (depth * 16).dp),
+            text = {
+                Text(
+                    heading.title.ifBlank { "Без названия" },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = if (heading.level == 1) {
+                        MaterialTheme.typography.titleSmall
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
+                )
+            },
+            onClick = { onClick(heading) },
+        )
+        HeadingOutlineItems(heading.children, depth + 1, onClick)
+    }
+}
+
+@Composable
 private fun EditorToolbar(
-    editor: MethodeEditorState,
+    activeMarks: Set<TypeId>,
+    onToggleMark: (dev.methode.editor.core.Mark) -> Unit,
     documentSurface: Boolean,
     onOpen: () -> Unit,
     onStatus: (String) -> Unit,
@@ -341,9 +499,9 @@ private fun EditorToolbar(
         ) {
             ToolbarIconButton(Icons.Default.FileOpen, "Restore preset", onClick = onOpen)
             ToolbarGap()
-            ToolbarIconButton(Icons.Default.FormatBold, "Bold", selected = Bold.type in editor.snapshot.activeMarks) { editor.toggleMark(Bold); onStatus("Toggled bold") }
-            ToolbarIconButton(Icons.Default.FormatItalic, "Italic", selected = Italic.type in editor.snapshot.activeMarks) { editor.toggleMark(Italic); onStatus("Toggled italic") }
-            ToolbarIconButton(Icons.Default.Code, "Inline code", selected = InlineCode.type in editor.snapshot.activeMarks) { editor.toggleMark(InlineCode); onStatus("Toggled inline code") }
+            ToolbarIconButton(Icons.Default.FormatBold, "Bold", selected = Bold.type in activeMarks) { onToggleMark(Bold); onStatus("Toggled bold") }
+            ToolbarIconButton(Icons.Default.FormatItalic, "Italic", selected = Italic.type in activeMarks) { onToggleMark(Italic); onStatus("Toggled italic") }
+            ToolbarIconButton(Icons.Default.Code, "Inline code", selected = InlineCode.type in activeMarks) { onToggleMark(InlineCode); onStatus("Toggled inline code") }
             ToolbarIconButton(Icons.Default.FormatPaint, "Insert chip", onClick = onInsertChip)
             ToolbarGap()
             ToolbarIconButton(Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list") { onCreateList(false) }
@@ -415,6 +573,64 @@ private fun ToolbarIconButton(icon: ImageVector, label: String, enabled: Boolean
 @Composable
 private fun ToolbarGap() { Spacer(Modifier.width(8.dp).height(32.dp)) }
 
+@Composable
+private fun BlockContextMenu(
+    editor: MethodeEditorState,
+    block: BlockNode,
+    onDismiss: () -> Unit,
+    onStatus: (String) -> Unit,
+) {
+    var turnIntoOpen by remember(block.id) { mutableStateOf(false) }
+    Surface(
+        tonalElevation = 4.dp,
+        shadowElevation = 3.dp,
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Column(modifier = Modifier.width(190.dp)) {
+            DropdownMenuItem(
+                text = { Text(if (turnIntoOpen) "Turn into ·" else "Turn into") },
+                onClick = { turnIntoOpen = !turnIntoOpen },
+            )
+            if (turnIntoOpen) {
+                TurnIntoType.entries.forEach { target ->
+                    DropdownMenuItem(
+                        text = { Text("  ${target.title}") },
+                        onClick = {
+                            val result = editor.dispatch(EditorCommand.SetBlockType(block.id, target.type))
+                            onStatus(if (result is dev.methode.editor.core.DispatchResult.Applied) {
+                                "Turned into ${target.title}"
+                            } else {
+                                (result as dev.methode.editor.core.DispatchResult.Rejected).reason.message
+                            })
+                            onDismiss()
+                        },
+                    )
+                }
+            }
+            DropdownMenuItem(
+                text = { Text("Duplicate") },
+                onClick = {
+                    val result = editor.dispatch(EditorCommand.DuplicateBlock(block.id))
+                    onStatus(if (result is dev.methode.editor.core.DispatchResult.Applied) "Block duplicated" else {
+                        (result as dev.methode.editor.core.DispatchResult.Rejected).reason.message
+                    })
+                    onDismiss()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Delete") },
+                onClick = {
+                    val result = editor.deleteBlock(block.id)
+                    onStatus(if (result is dev.methode.editor.core.DispatchResult.Applied) "Block deleted" else {
+                        (result as dev.methode.editor.core.DispatchResult.Rejected).reason.message
+                    })
+                    onDismiss()
+                },
+            )
+        }
+    }
+}
+
 private fun sampleDocument() = RichTextDocument(
     id = DocumentId("stage-8-sample"),
     root = DocumentNode(listOf(
@@ -422,6 +638,18 @@ private fun sampleDocument() = RichTextDocument(
         ParagraphNode(NodeId("intro-body"), listOf(TextNode("Open, edit, select, format and export this document."))),
         ParagraphNode(NodeId("body-a"), listOf(TextNode("First block for the list scenario."))),
         ParagraphNode(NodeId("body-b"), listOf(TextNode("Second block for the list scenario."))),
+        QuoteNode(NodeId("quote"), listOf(ParagraphNode(NodeId("quote-body"), listOf(TextNode("Drop a paragraph here to test wrapper validation."))))),
+        TableNode(NodeId("selection-table"), listOf(
+            TableRow(listOf(
+                TableCell(listOf(ParagraphNode(NodeId("cell-a"), listOf(TextNode("North"))))),
+                TableCell(listOf(ParagraphNode(NodeId("cell-b"), listOf(TextNode("East"))))),
+            )),
+            TableRow(listOf(
+                TableCell(listOf(ParagraphNode(NodeId("cell-c"), listOf(TextNode("South"))))),
+                TableCell(listOf(ParagraphNode(NodeId("cell-d"), listOf(TextNode("West"))))),
+            )),
+        )),
+        DividerNode(NodeId("selection-divider")),
         CodeBlockNode(NodeId("code"), listOf(TextNode("val greeting = \"hello\"\nprintln(greeting)")), "kotlin"),
         ParagraphNode(NodeId("tail"), listOf(TextNode("Try CJK 日本語, emoji 👋 and autocorrection here."))),
     )),
@@ -446,22 +674,39 @@ private fun newBlock(type: NewBlockType, revision: Long): BlockNode {
     }
 }
 
-private class SampleClipboardAdapter(private val onWrite: (MethodeEditorClipboardContent) -> Unit) : MethodeEditorClipboardAdapter {
+private class SampleClipboardAdapter(
+    private val systemClipboard: androidx.compose.ui.platform.ClipboardManager,
+    private val onWrite: (MethodeEditorClipboardContent) -> Unit,
+) : MethodeEditorClipboardAdapter {
     private var value: MethodeEditorClipboardContent? = null
-    override fun write(content: MethodeEditorClipboardContent) { value = content; onWrite(content) }
-    override fun read(): MethodeEditorClipboardContent? = value
+    override fun write(content: MethodeEditorClipboardContent) {
+        value = content
+        systemClipboard.setText(AnnotatedString(content.plainText))
+        onWrite(content)
+    }
+    override fun read(): MethodeEditorClipboardContent? {
+        val plainText = systemClipboard.getText()?.text ?: return null
+        return value?.takeIf { it.plainText == plainText }
+            ?: MethodeEditorClipboardContent(plainText = plainText)
+    }
     fun clear() { value = null }
 }
 
 private fun initialSelection(document: RichTextDocument): EditorSelection {
     val host = document.textHosts().first()
-    val position = TextPosition(host.id, 0)
-    return EditorSelection.Text(position, position)
+    val position = DocumentPoint.Text(host.id, 0)
+    return EditorSelection.Range(position, position)
 }
 
 private fun selectedTopLevelBlockIds(editor: MethodeEditorState): List<NodeId> {
-    val selection = editor.selection as? EditorSelection.Text ?: return emptyList()
-    return editor.document.blocks.filter { containsNode(it, selection.head.parentId) }.map { it.id }
+    val id = editor.selection.textHeadId() ?: return emptyList()
+    return editor.document.blocks.filter { containsNode(it, id) }.map { it.id }
+}
+
+private fun EditorSelection.textHeadId(): NodeId? = when (this) {
+    is EditorSelection.Text -> head.parentId
+    is EditorSelection.Range -> (head as? DocumentPoint.Text)?.blockId
+    else -> null
 }
 
 private fun topLevelBlockIndex(document: RichTextDocument, id: NodeId): Int = document.blocks.indexOfFirst { containsNode(it, id) }

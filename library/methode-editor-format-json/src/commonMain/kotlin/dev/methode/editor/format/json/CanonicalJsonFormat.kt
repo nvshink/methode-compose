@@ -4,7 +4,9 @@ import dev.methode.editor.core.AllowAllPolicy
 import dev.methode.editor.core.Bold
 import dev.methode.editor.core.BulletListNode
 import dev.methode.editor.core.ChipNode
+import dev.methode.editor.core.ClipboardCodec
 import dev.methode.editor.core.CodeBlockNode
+import dev.methode.editor.core.CompiledSchema
 import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.Diagnostic
 import dev.methode.editor.core.DiagnosticCode
@@ -14,7 +16,10 @@ import dev.methode.editor.core.DocumentId
 import dev.methode.editor.core.DocumentNode
 import dev.methode.editor.core.DocumentNormalizer
 import dev.methode.editor.core.DocumentPolicy
+import dev.methode.editor.core.ExtensionMergePolicy
 import dev.methode.editor.core.ExtensionMark
+import dev.methode.editor.core.ExtensionSplitPolicy
+import dev.methode.editor.core.ExtensionTextNode
 import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.InlineCode
 import dev.methode.editor.core.Italic
@@ -23,6 +28,7 @@ import dev.methode.editor.core.ListItemNode
 import dev.methode.editor.core.Mark
 import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.NodeKind
+import dev.methode.editor.core.OpaqueNode
 import dev.methode.editor.core.OrderedListNode
 import dev.methode.editor.core.ParagraphNode
 import dev.methode.editor.core.QuoteNode
@@ -38,6 +44,7 @@ import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.UnknownNode
+import dev.methode.editor.core.UnknownBlockNode
 import dev.methode.editor.core.validate
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -47,15 +54,28 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-public object CanonicalJsonFormat {
+public object CanonicalJsonFormat : ClipboardCodec {
     public const val id: String = "methode:canonical-json"
     public const val format: String = "methode-compose-editor"
     public const val version: Int = 1
+
+    override fun encode(document: RichTextDocument, schema: CompiledSchema): String =
+        encode(document, DocumentConstraints(), AllowAllPolicy, schema)
+
+    override fun decode(source: String, schema: CompiledSchema): RichTextDocument? =
+        decode(source, JsonFormatLimits(), AllowAllPolicy, schema).document
+
+    override fun withNodeId(node: OpaqueNode, id: NodeId): OpaqueNode = when (node) {
+        is UnknownNode -> withUnknownNodeId(node, id)
+        is UnknownBlockNode -> withUnknownNodeId(node, id)
+        else -> node
+    }
 
     private val json = Json { prettyPrint = false; explicitNulls = false }
 
@@ -64,16 +84,21 @@ public object CanonicalJsonFormat {
         document: RichTextDocument,
         constraints: DocumentConstraints = DocumentConstraints(),
         policy: DocumentPolicy = AllowAllPolicy,
-    ): String = encodeResult(document, constraints, policy).getOrThrow()
+        schema: CompiledSchema = RichTextSchemas.compiled,
+    ): String = encodeResult(document, constraints, policy, schema).getOrThrow()
 
     @OptIn(ExperimentalSerializationApi::class)
     public fun encodeResult(
         document: RichTextDocument,
         constraints: DocumentConstraints = DocumentConstraints(),
         policy: DocumentPolicy = AllowAllPolicy,
+        schema: CompiledSchema = RichTextSchemas.compiled,
     ): CanonicalJsonEncodeResult {
-        val normalized = DocumentNormalizer.normalize(document).document
-        val validation = normalized.validate(RichTextSchemas.compiled, constraints, policy)
+        // Serialization preserves the document's authored root content. The editor's
+        // trailing-paragraph invariant is applied when opening/editing a document,
+        // not when encoding a snapshot for interchange.
+        val normalized = DocumentNormalizer.normalize(document, schema, ensureTrailingParagraph = false).document
+        val validation = normalized.validate(schema, constraints, policy)
         val rawDiagnostics = unknownRawDiagnostics(normalized.root)
         if (!validation.isValid || rawDiagnostics.isNotEmpty()) {
             return CanonicalJsonEncodeResult(null, validation.diagnostics + rawDiagnostics)
@@ -94,6 +119,7 @@ public object CanonicalJsonFormat {
         source: String,
         limits: JsonFormatLimits = JsonFormatLimits(),
         policy: DocumentPolicy = AllowAllPolicy,
+        schema: CompiledSchema = RichTextSchemas.compiled,
     ): CanonicalJsonDecodeResult {
         if (source.length > limits.maxInputCharacters) return failure(
             DiagnosticCode.MAX_CHARACTERS,
@@ -136,7 +162,7 @@ public object CanonicalJsonFormat {
                 root = decodeRoot(root.required("root", "$").asObject("$.root")),
             )
             val validation = document.validate(
-                schema = RichTextSchemas.compiled,
+                schema = schema,
                 constraints = limits.toConstraints(),
                 policy = policy,
             )
@@ -153,7 +179,34 @@ public object CanonicalJsonFormat {
         source: String,
         limits: JsonFormatLimits = JsonFormatLimits(),
         policy: DocumentPolicy = AllowAllPolicy,
-    ): RichTextDocument = decode(source, limits, policy).getOrThrow()
+        schema: CompiledSchema = RichTextSchemas.compiled,
+    ): RichTextDocument = decode(source, limits, policy, schema).getOrThrow()
+
+    /**
+     * Changes the model and JSON-envelope identity of an opaque node while preserving
+     * every vendor-owned field. Malformed raw JSON remains malformed so normal encode
+     * validation can report it; it is never replaced with a lossy guessed payload.
+     */
+    public fun withUnknownNodeId(node: UnknownNode, id: NodeId): UnknownNode {
+        if (node.id == id) return node
+        return node.copy(id = id, rawJson = rekeyOpaqueEnvelope(node.rawJson, id))
+    }
+
+    /** Typed-block overload used when cloning an opaque block into a new document. */
+    public fun withUnknownNodeId(node: UnknownBlockNode, id: NodeId): UnknownBlockNode {
+        if (node.id == id) return node
+        return node.copy(id = id, rawJson = rekeyOpaqueEnvelope(node.rawJson, id))
+    }
+
+    private fun rekeyOpaqueEnvelope(rawJson: String, id: NodeId): String {
+        val envelope = try {
+            json.parseToJsonElement(rawJson) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return rawJson
+        val rekeyed = JsonObject(envelope + ("id" to JsonPrimitive(id.value)))
+        return json.encodeToString(JsonElement.serializer(), rekeyed)
+    }
 
     private fun decodeRoot(json: JsonObject): DocumentNode {
         if (json.requiredString("type", "$.root") != "core:doc") fail(
@@ -217,8 +270,35 @@ public object CanonicalJsonFormat {
                 json.requiredArray("items", path).mapIndexed { index, item -> decodeListItem(item.asObject("$path.items[$index]"), "$path.items[$index]") },
                 json.optionalInt("start", path) ?: 1,
             )
-            else -> decodeUnknown(json, path, NodeKind.BLOCK)
+            else -> if (json.optionalString("editorRole", path) == "text-block") {
+                decodeExtensionText(json, path, type)
+            } else decodeUnknown(json, path, NodeKind.BLOCK)
         }
+    }
+
+    private fun decodeExtensionText(json: JsonObject, path: String, type: String): ExtensionTextNode {
+        val typeId = type.asTypeId("$path.type")
+        if (type.startsWith("core:")) fail(DiagnosticCode.UNKNOWN_NODE_TYPE, "Unknown built-in node '$type'.", "$path.type")
+        val attributes = json["attributes"]?.asObject("$path.attributes")?.mapValues { (name, value) ->
+            value.asPrimitive("$path.attributes.$name").takeIf(JsonPrimitive::isString)?.content
+                ?: fail(DiagnosticCode.INVALID_FIELD, "Extension attributes must be strings.", "$path.attributes.$name")
+        }.orEmpty()
+        val split = json.optionalString("splitPolicy", path)?.let { value ->
+            ExtensionSplitPolicy.entries.firstOrNull { it.name == value }
+                ?: fail(DiagnosticCode.INVALID_FIELD, "Unknown split policy '$value'.", "$path.splitPolicy")
+        } ?: ExtensionSplitPolicy.REJECT
+        val merge = json.optionalString("mergePolicy", path)?.let { value ->
+            ExtensionMergePolicy.entries.firstOrNull { it.name == value }
+                ?: fail(DiagnosticCode.INVALID_FIELD, "Unknown merge policy '$value'.", "$path.mergePolicy")
+        } ?: ExtensionMergePolicy.REJECT
+        return ExtensionTextNode(
+            id = json.requiredNodeId(path),
+            type = typeId,
+            content = decodeInlineContent(json.requiredArray("content", path), "$path.content"),
+            attributes = attributes,
+            splitPolicy = split,
+            mergePolicy = merge,
+        )
     }
 
     private fun decodeListItem(json: JsonObject, path: String): ListItemNode {
@@ -278,22 +358,47 @@ public object CanonicalJsonFormat {
         "core:italic" -> Italic
         "core:inline-code" -> InlineCode
         "core:link" -> Link(json.requiredString("href", path), json.optionalString("title", path))
-        else -> fail(DiagnosticCode.UNSUPPORTED_MARK, "Unsupported mark.", path)
+        else -> {
+            val type = json.requiredString("type", path).asTypeId("$path.type")
+            if (type.value.startsWith("core:")) fail(
+                DiagnosticCode.UNSUPPORTED_MARK,
+                "Unsupported built-in mark '${type.value}'.",
+                "$path.type",
+            )
+            val attributesObject = json["attributes"]?.asObject("$path.attributes")
+                ?: JsonObject(json.filterKeys { it != "type" })
+            val attributes = attributesObject.mapValues { (name, value) ->
+                value.asPrimitive("$path.attributes.$name").takeIf(JsonPrimitive::isString)?.content
+                    ?: fail(DiagnosticCode.INVALID_FIELD, "Extension mark attributes must be strings.", "$path.attributes.$name")
+            }
+            ExtensionMark(type, attributes)
+        }
     }
 
-    private fun decodeUnknown(json: JsonObject, path: String, kind: NodeKind): UnknownNode {
+    private fun decodeUnknown(json: JsonObject, path: String, kind: NodeKind): RichTextNode {
         val type = json.requiredString("type", path).asTypeId("$path.type")
         if (type.value.startsWith("core:")) fail(
             DiagnosticCode.UNKNOWN_NODE_TYPE,
             "Unknown built-in node '${type.value}'.",
             "$path.type",
         )
-        return UnknownNode(json.requiredNodeId(path), type, json.toString(), kind)
+        val id = json.requiredNodeId(path)
+        return if (kind == NodeKind.BLOCK) UnknownBlockNode(id, type, json.toString())
+        else UnknownNode(id, type, json.toString(), kind)
     }
 
     @OptIn(ExperimentalSerializationApi::class)
     private fun nodeElement(node: RichTextNode): JsonElement = when (node) {
-        is UnknownNode -> JsonUnquotedLiteral(node.rawJson)
+        is OpaqueNode -> opaqueNodeElement(node)
+        is ExtensionTextNode -> buildJsonObject {
+            put("type", node.type.value)
+            put("id", node.id.value)
+            put("editorRole", "text-block")
+            put("splitPolicy", node.splitPolicy.name)
+            put("mergePolicy", node.mergePolicy.name)
+            putJsonObject("attributes") { node.attributes.entries.sortedBy { it.key }.forEach { (name, value) -> put(name, value) } }
+            putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
+        }
         is DocumentNode -> buildJsonObject {
             put("type", "core:doc")
             putJsonArray("content") { node.content.forEach { add(nodeElement(it)) } }
@@ -377,10 +482,22 @@ public object CanonicalJsonFormat {
             put("label", node.label)
             if (node.chipType != dev.methode.editor.core.BuiltInTypes.chip) put("chipType", node.chipType.value)
             if (node.payload.isNotEmpty()) {
-                putJsonObject("payload") { node.payload.forEach { (key, value) -> put(key, value) } }
+                putJsonObject("payload") { node.payload.entries.sortedBy { it.key }.forEach { (key, value) -> put(key, value) } }
             }
         }
         else -> error("Unsupported rich-text node: ${node.type}")
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun opaqueNodeElement(node: OpaqueNode): JsonElement {
+        val envelope = try {
+            json.parseToJsonElement(node.rawJson) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return JsonUnquotedLiteral(node.rawJson)
+        val encodedId = (envelope["id"] as? JsonPrimitive)?.contentOrNull
+        return if (encodedId == node.id.value) JsonUnquotedLiteral(node.rawJson)
+        else JsonUnquotedLiteral(rekeyOpaqueEnvelope(node.rawJson, node.id))
     }
 
     private fun markElement(mark: Mark): JsonElement = buildJsonObject {
@@ -395,13 +512,13 @@ public object CanonicalJsonFormat {
             }
             is ExtensionMark -> {
                 put("type", mark.type.value)
-                mark.attributes.forEach { (key, value) -> put(key, value) }
+                putJsonObject("attributes") { mark.attributes.entries.sortedBy { it.key }.forEach { (key, value) -> put(key, value) } }
             }
         }
     }
 
     private fun unknownRawDiagnostics(node: RichTextNode): List<Diagnostic> = when (node) {
-        is UnknownNode -> try {
+        is OpaqueNode -> try {
             json.parseToJsonElement(node.rawJson).asObject("unknown").let { emptyList() }
         } catch (error: Exception) {
             listOf(Diagnostic(
@@ -412,6 +529,7 @@ public object CanonicalJsonFormat {
                 type = node.type,
             ))
         }
+        is ExtensionTextNode -> node.content.flatMap(::unknownRawDiagnostics)
         is DocumentNode -> node.content.flatMap(::unknownRawDiagnostics)
         is ParagraphNode -> node.content.flatMap(::unknownRawDiagnostics)
         is HeadingNode -> node.content.flatMap(::unknownRawDiagnostics)

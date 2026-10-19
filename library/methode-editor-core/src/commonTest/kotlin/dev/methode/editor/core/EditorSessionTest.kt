@@ -10,7 +10,10 @@ class EditorSessionTest {
     private val blockId = NodeId("p1")
     private val document = RichTextDocument(
         DocumentId("doc"),
-        listOf(ParagraphNode(blockId, listOf(TextNode("Hello")))),
+        listOf(
+            ParagraphNode(blockId, listOf(TextNode("Hello"))),
+            ParagraphNode(NodeId("trailing")),
+        ),
     )
 
     @Test
@@ -93,7 +96,7 @@ class EditorSessionTest {
         assertEquals("Held", text(session.snapshot.document))
         assertEquals(setOf(blockId, secondId), result.change.changedNodeIds)
         assertEquals(EditorSelection.Text(TextPosition(blockId, 2), TextPosition(blockId, 2)), session.snapshot.selection)
-        assertEquals(1, session.snapshot.document.blocks.size)
+        assertEquals(1, session.snapshot.document.contentBlocks.size)
     }
 
     @Test
@@ -107,7 +110,7 @@ class EditorSessionTest {
         val listId = NodeId("list")
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.WrapList(blockId, listId = listId)))
         assertTrue(session.snapshot.document.validate().isValid)
-        val itemId = (session.snapshot.document.blocks.single() as BulletListNode).items.single().id
+        val itemId = (session.snapshot.document.contentBlocks.single() as BulletListNode).items.single().id
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.LiftListItem(itemId)))
         assertEquals("Hello", text(session.snapshot.document))
     }
@@ -121,7 +124,7 @@ class EditorSessionTest {
         assertTrue(Bold.type in session.snapshot.activeMarks)
         assertEquals(
             listOf(TextNode("H"), TextNode("ell", listOf(Bold)), TextNode("o")),
-            (session.snapshot.document.blocks.single() as ParagraphNode).content,
+            (session.snapshot.document.contentBlocks.single() as ParagraphNode).content,
         )
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SetSelection(EditorSelection.Text(
             TextPosition(blockId, 0), TextPosition(blockId, 1),
@@ -129,10 +132,10 @@ class EditorSessionTest {
         assertFalse(Bold.type in session.snapshot.activeMarks)
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SetSelection(selection)))
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SetLink("https://example.com")))
-        val content = (session.snapshot.document.blocks.single() as ParagraphNode).content
+        val content = (session.snapshot.document.contentBlocks.single() as ParagraphNode).content
         assertTrue(content.filterIsInstance<TextNode>().single { it.text == "ell" }.marks.any { it is Link })
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.RemoveLink()))
-        val unlinked = (session.snapshot.document.blocks.single() as ParagraphNode).content
+        val unlinked = (session.snapshot.document.contentBlocks.single() as ParagraphNode).content
         assertTrue(unlinked.filterIsInstance<TextNode>().single { it.text == "ell" }.marks.none { it is Link })
         assertTrue(session.snapshot.document.validate().isValid)
     }
@@ -211,7 +214,7 @@ class EditorSessionTest {
             newItemId = NodeId("second-item-split"),
             newBlockId = NodeId("second-text-split"),
         )))
-        val split = session.snapshot.document.blocks.single() as OrderedListNode
+        val split = session.snapshot.document.contentBlocks.single() as OrderedListNode
         assertEquals(listOf("one", "t", "wo", "three"), split.items.map { item ->
             ((item.content.single() as ParagraphNode).content.single() as TextNode).text
         })
@@ -224,10 +227,10 @@ class EditorSessionTest {
             TextPosition(NodeId("second-text-split"), 2),
         )))
         val lifted = assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.LiftListItem(emptyItem.id)))
-        assertEquals(3, session.snapshot.document.blocks.size)
-        assertIs<OrderedListNode>(session.snapshot.document.blocks[0])
-        assertIs<ParagraphNode>(session.snapshot.document.blocks[1])
-        val tail = assertIs<OrderedListNode>(session.snapshot.document.blocks[2])
+        assertEquals(3, session.snapshot.document.contentBlocks.size)
+        assertIs<OrderedListNode>(session.snapshot.document.contentBlocks[0])
+        assertIs<ParagraphNode>(session.snapshot.document.contentBlocks[1])
+        val tail = assertIs<OrderedListNode>(session.snapshot.document.contentBlocks[2])
         assertEquals(7, tail.start)
         assertEquals(
             (emptyItem.content.single() as ParagraphNode).id,
@@ -267,14 +270,14 @@ class EditorSessionTest {
         )
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.IndentBlock(second)))
-        val indented = session.snapshot.document.blocks.single() as BulletListNode
+        val indented = session.snapshot.document.contentBlocks.single() as BulletListNode
         assertEquals(listOf("item-1", "item-3"), indented.items.map { it.id.value })
         assertIs<BulletListNode>(indented.items.first().content[1])
         assertEquals("item-2", (indented.items.first().content[1] as BulletListNode).items.single().id.value)
         assertTrue(session.snapshot.document.validate().isValid)
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.OutdentBlock(second)))
-        val outdented = session.snapshot.document.blocks.single() as BulletListNode
+        val outdented = session.snapshot.document.contentBlocks.single() as BulletListNode
         assertEquals(listOf("item-1", "item-2", "item-3"), outdented.items.map { it.id.value })
         assertTrue(session.snapshot.document.validate().isValid)
     }
@@ -292,7 +295,7 @@ class EditorSessionTest {
         )
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.IndentBlock(childId)))
-        val nested = assertIs<ToggleNode>(session.snapshot.document.blocks.single())
+        val nested = assertIs<ToggleNode>(session.snapshot.document.contentBlocks.single())
         assertEquals(childId, (nested.children.single() as ParagraphNode).id)
         assertTrue(session.snapshot.document.validate().isValid)
 
@@ -313,7 +316,7 @@ class EditorSessionTest {
         )
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteBlock(childId)))
-        assertTrue((session.snapshot.document.blocks.single() as ToggleNode).children.isEmpty())
+        assertTrue((session.snapshot.document.contentBlocks.single() as ToggleNode).children.isEmpty())
         assertTrue(session.snapshot.document.validate().isValid)
     }
 
@@ -330,7 +333,7 @@ class EditorSessionTest {
         assertIs<DispatchResult.Applied>(session.dispatch(
             EditorCommand.SetBlockType(codeId, BuiltInTypes.paragraph),
         ))
-        assertIs<ParagraphNode>(session.snapshot.document.blocks.single())
+        assertIs<ParagraphNode>(session.snapshot.document.contentBlocks.single())
         assertTrue(session.snapshot.document.validate().isValid)
     }
 
@@ -349,7 +352,7 @@ class EditorSessionTest {
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteText()))
         assertEquals("AB", text(session.snapshot.document))
-        assertEquals(1, (session.snapshot.document.blocks.single() as ParagraphNode).content.size)
+        assertEquals(1, (session.snapshot.document.contentBlocks.single() as ParagraphNode).content.size)
         assertTrue(session.snapshot.document.validate().isValid)
     }
 
@@ -478,12 +481,12 @@ class EditorSessionTest {
         )
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.SplitBlock(childId, 1, NodeId("quote-split"))))
-        assertEquals(2, (session.snapshot.document.blocks.single() as QuoteNode).children.size)
+        assertEquals(2, (session.snapshot.document.contentBlocks.single() as QuoteNode).children.size)
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MergeBlock(childId, NodeId("quote-split"))))
-        assertEquals(1, (session.snapshot.document.blocks.single() as QuoteNode).children.size)
+        assertEquals(1, (session.snapshot.document.contentBlocks.single() as QuoteNode).children.size)
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteBlock(childId)))
-        val replacement = (session.snapshot.document.blocks.single() as QuoteNode).children.single()
+        val replacement = (session.snapshot.document.contentBlocks.single() as QuoteNode).children.single()
         assertIs<ParagraphNode>(replacement)
         assertEquals(childId, replacement.id)
     }
@@ -510,6 +513,69 @@ class EditorSessionTest {
     }
 
     @Test
+    fun moveBlockIntoWrapperIsAtomicAndDuplicateKeepsNestedIdsUnique() {
+        val quoteId = NodeId("quote")
+        val quoteChildId = NodeId("quote-child")
+        val sourceId = NodeId("source")
+        val session = EditorSession.create(
+            RichTextDocument(
+                DocumentId("move-block"),
+                listOf(
+                    QuoteNode(quoteId, listOf(ParagraphNode(quoteChildId, listOf(TextNode("inside"))))),
+                    ParagraphNode(sourceId, listOf(TextNode("move me"))),
+                ),
+            ),
+            selection = EditorSelection.Text(TextPosition(sourceId, 0), TextPosition(sourceId, 0)),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MoveBlock(sourceId, quoteId)))
+        val movedQuote = session.snapshot.document.contentBlocks.first { it.id == quoteId } as QuoteNode
+        assertEquals(listOf(quoteChildId, sourceId), movedQuote.children.map { it.id })
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DuplicateBlock(quoteId)))
+        val quotes = session.snapshot.document.contentBlocks.filterIsInstance<QuoteNode>()
+        assertEquals(2, quotes.size)
+        assertTrue(quotes[0].id != quotes[1].id)
+        assertTrue(quotes[0].children.map { it.id } != quotes[1].children.map { it.id })
+        assertTrue(session.snapshot.document.validate().isValid)
+    }
+
+    @Test
+    fun moveBlockIntoUnsupportedWrapperLeavesDocumentUnchanged() {
+        val quoteId = NodeId("quote")
+        val codeId = NodeId("code")
+        val session = EditorSession.create(
+            RichTextDocument(
+                DocumentId("move-reject"),
+                listOf(
+                    QuoteNode(quoteId, listOf(ParagraphNode(NodeId("quote-child")))),
+                    CodeBlockNode(codeId, listOf(TextNode("val x = 1"))),
+                ),
+            ),
+            selection = EditorSelection.Text(TextPosition(codeId, 0), TextPosition(codeId, 0)),
+        )
+        val before = session.snapshot
+
+        val result = assertIs<DispatchResult.Rejected>(session.dispatch(EditorCommand.MoveBlock(codeId, quoteId)))
+
+        assertEquals(DiagnosticCode.INVALID_CHILD, result.reason.reason.code)
+        assertEquals(before, session.snapshot)
+    }
+
+    @Test
+    fun moveBlockReordersWithinTheSameContainerWithoutIndexDrift() {
+        val ids = listOf(NodeId("a"), NodeId("b"), NodeId("c"))
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("reorder"), ids.map { ParagraphNode(it, listOf(TextNode(it.value))) }),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MoveBlock(ids[1], index = 2)))
+        assertEquals(listOf("a", "b", "c"), session.snapshot.document.contentBlocks.map { it.id.value })
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.MoveBlock(ids[1], index = 3)))
+        assertEquals(listOf("a", "c", "b"), session.snapshot.document.contentBlocks.map { it.id.value })
+    }
+
+    @Test
     fun tableCommandsKeepOneByOneMinimumAndRejectCrossCellSelection() {
         val tableId = NodeId("table")
         val firstId = NodeId("cell-0-0")
@@ -524,7 +590,7 @@ class EditorSessionTest {
 
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertTableRow(tableId, blockIds = listOf(NodeId("cell-1-0")))))
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertTableColumn(tableId, blockIds = listOf(NodeId("cell-0-1"), NodeId("cell-1-1")))))
-        val updatedTable = session.snapshot.document.blocks.single() as TableNode
+        val updatedTable = session.snapshot.document.contentBlocks.single() as TableNode
         assertEquals(2, updatedTable.rows.size)
         assertEquals(2, updatedTable.rows[0].cells.size)
         assertIs<DispatchResult.Rejected>(session.dispatch(
@@ -535,7 +601,7 @@ class EditorSessionTest {
         assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.DeleteTableColumn(tableId, 1)))
         assertIs<DispatchResult.Rejected>(session.dispatch(EditorCommand.DeleteTableRow(tableId, 0)))
         assertIs<DispatchResult.Rejected>(session.dispatch(EditorCommand.DeleteTableColumn(tableId, 0)))
-        assertEquals(1, (session.snapshot.document.blocks.single() as TableNode).rows.single().cells.size)
+        assertEquals(1, (session.snapshot.document.contentBlocks.single() as TableNode).rows.single().cells.size)
     }
 
     private fun text(document: RichTextDocument): String = document.root.content.joinToString("") { nodeText(it) }
@@ -554,3 +620,6 @@ class EditorSessionTest {
         else -> ""
     }
 }
+
+private val RichTextDocument.contentBlocks: List<BlockNode>
+    get() = blocks.dropLastWhile { it is ParagraphNode && it.content.isEmpty() }
