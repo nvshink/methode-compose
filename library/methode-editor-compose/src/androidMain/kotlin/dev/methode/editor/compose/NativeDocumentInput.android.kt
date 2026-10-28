@@ -37,6 +37,9 @@ import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.platform.PlatformTextInputModifierNode
 import androidx.compose.ui.platform.establishTextInputSession
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import dev.methode.editor.core.NodeId
 import kotlinx.coroutines.Job
@@ -44,28 +47,29 @@ import kotlinx.coroutines.launch
 
 private const val MethodeClipboardMime = "application/x-methode+json"
 
-private fun writeAndroidClipboard(view: View, values: Map<String, String>) {
+internal fun writeAndroidClipboard(view: View, values: Map<String, String>) {
     val plainText = values["text/plain"] ?: return
-    val mimeTypes = if (MethodeClipboardMime in values) {
-        arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN, MethodeClipboardMime)
-    } else {
-        arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN)
-    }
+    val mimeTypes = buildList {
+        add(ClipDescription.MIMETYPE_TEXT_PLAIN)
+        if ("text/html" in values) add(ClipDescription.MIMETYPE_TEXT_HTML)
+        if (MethodeClipboardMime in values) add(MethodeClipboardMime)
+    }.toTypedArray()
     val description = ClipDescription("Methode document", mimeTypes)
-    val clip = ClipData(description, ClipData.Item(plainText))
+    val clip = ClipData(description, ClipData.Item(plainText, values["text/html"], null, null))
     values[MethodeClipboardMime]?.let { internalJson ->
         if (Build.VERSION.SDK_INT >= 24) {
             description.extras = PersistableBundle().apply { putString(MethodeClipboardMime, internalJson) }
         }
     }
     val clipboard = view.context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-    clipboard?.setPrimaryClip(clip)
+        ?: error("Clipboard service unavailable")
+    clipboard.setPrimaryClip(clip)
 }
 
-private fun readAndroidClipboard(view: View, current: NativeDocumentInputState): Boolean {
-    val clipboard = view.context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
-    if (!clipboard.hasPrimaryClip()) return false
-    val clip = clipboard.primaryClip ?: return false
+internal fun readAndroidClipboardContent(view: View): MethodeEditorClipboardContent? {
+    val clipboard = view.context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return null
+    if (!clipboard.hasPrimaryClip()) return null
+    val clip = clipboard.primaryClip ?: return null
     val description = clip.description
     val item = clip.getItemAt(0)
     val hasPlainText = description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
@@ -73,9 +77,14 @@ private fun readAndroidClipboard(view: View, current: NativeDocumentInputState):
     val internalJson = if (description.hasMimeType(MethodeClipboardMime) && Build.VERSION.SDK_INT >= 24) {
         description.extras?.getString(MethodeClipboardMime)
     } else null
-    if (!hasPlainText && internalJson == null) return false
+    if (!hasPlainText && internalJson == null) return null
     val plainText = if (hasPlainText) item.coerceToText(view.context)?.toString().orEmpty() else ""
-    current.onClipboardRead(plainText, internalJson)
+    return MethodeEditorClipboardContent(internalJson = internalJson, plainText = plainText, html = item.htmlText)
+}
+
+private fun readAndroidClipboard(view: View, current: NativeDocumentInputState): Boolean {
+    val content = readAndroidClipboardContent(view) ?: return false
+    current.onClipboardRead(content.plainText, content.internalJson, content.html)
     return true
 }
 
@@ -291,6 +300,10 @@ private class DocumentInputConnection(private val view: View, private val curren
                 shift = event.isShiftPressed,
                 alt = event.isAltPressed,
             )
+            if ((modifiers.ctrl || modifiers.meta) && event.keyCode in setOf(KeyEvent.KEYCODE_B, KeyEvent.KEYCODE_I)) {
+                if (composing) finishComposingText()
+                if (current().onShortcut(if (event.keyCode == KeyEvent.KEYCODE_B) "b" else "i")) return true
+            }
             val shortcut = if (modifiers.ctrl || modifiers.meta) when (event.keyCode) {
                 KeyEvent.KEYCODE_A -> NativeDocumentInputAction.SelectAll
                 KeyEvent.KEYCODE_C -> NativeDocumentInputAction.Copy
@@ -337,6 +350,21 @@ private class DocumentInputConnection(private val view: View, private val curren
         return super.sendKeyEvent(event)
     }
 
+    override fun performEditorAction(editorAction: Int): Boolean {
+        if (current().imeOptions == null) return super.performEditorAction(editorAction)
+        if (composing) finishComposingText()
+        current().onImeAction(when (editorAction) {
+            EditorInfo.IME_ACTION_DONE -> ImeAction.Done
+            EditorInfo.IME_ACTION_GO -> ImeAction.Go
+            EditorInfo.IME_ACTION_NEXT -> ImeAction.Next
+            EditorInfo.IME_ACTION_PREVIOUS -> ImeAction.Previous
+            EditorInfo.IME_ACTION_SEARCH -> ImeAction.Search
+            EditorInfo.IME_ACTION_SEND -> ImeAction.Send
+            else -> ImeAction.Default
+        })
+        return true
+    }
+
     override fun performContextMenuAction(id: Int): Boolean {
         val action = when (id) {
             android.R.id.copy -> NativeDocumentInputAction.Copy
@@ -375,7 +403,10 @@ private class DocumentInputConnection(private val view: View, private val curren
             NativeDocumentInputAction.Copy, NativeDocumentInputAction.Cut -> {
                 val values = linkedMapOf<String, String>()
                 if (state.onClipboardWrite(action == NativeDocumentInputAction.Cut) { mime, value -> values[mime] = value }) {
-                    writeAndroidClipboard(view, values)
+                    try {
+                        writeAndroidClipboard(view, values)
+                        if (action == NativeDocumentInputAction.Cut) state.onClipboardCutCommitted()
+                    } catch (_: Exception) { /* retain selection if clipboard write fails */ }
                 } else state.onAction(action)
             }
             NativeDocumentInputAction.Paste -> if (!readAndroidClipboard(view, state)) state.onAction(action)
@@ -415,7 +446,7 @@ private class DocumentInputNode(var state: NativeDocumentInputState, var view: V
             view.post {
                 if (isAttached && focused) {
                     (view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
-                        ?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                        ?.showSoftInput(view, 0)
                 }
             }
         }
@@ -433,6 +464,38 @@ private class DocumentInputNode(var state: NativeDocumentInputState, var view: V
                     info.inputType = InputType.TYPE_CLASS_TEXT or
                         InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
                     info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    state.imeOptions?.let { options ->
+                        info.inputType = when (options.keyboardType) {
+                            KeyboardType.Number -> InputType.TYPE_CLASS_NUMBER
+                            KeyboardType.Decimal -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                            KeyboardType.Phone -> InputType.TYPE_CLASS_PHONE
+                            KeyboardType.Email -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                            KeyboardType.Uri -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                            KeyboardType.Password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                            KeyboardType.NumberPassword -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                            else -> InputType.TYPE_CLASS_TEXT
+                        }
+                        if (info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT) {
+                            if (!options.singleLine) info.inputType = info.inputType or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                            if (options.autoCorrect) info.inputType = info.inputType or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+                            info.inputType = info.inputType or when (options.capitalization) {
+                                KeyboardCapitalization.Characters -> InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                                KeyboardCapitalization.Words -> InputType.TYPE_TEXT_FLAG_CAP_WORDS
+                                KeyboardCapitalization.Sentences -> InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                                else -> 0
+                            }
+                        }
+                        info.imeOptions = info.imeOptions or when (options.imeAction) {
+                            ImeAction.Done -> EditorInfo.IME_ACTION_DONE
+                            ImeAction.Go -> EditorInfo.IME_ACTION_GO
+                            ImeAction.Next -> EditorInfo.IME_ACTION_NEXT
+                            ImeAction.Previous -> EditorInfo.IME_ACTION_PREVIOUS
+                            ImeAction.Search -> EditorInfo.IME_ACTION_SEARCH
+                            ImeAction.Send -> EditorInfo.IME_ACTION_SEND
+                            ImeAction.None -> EditorInfo.IME_ACTION_NONE
+                            else -> if (options.singleLine) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NONE
+                        }
+                    }
                     info.initialSelStart = state.selection.start
                     info.initialSelEnd = state.selection.end
                     DocumentInputConnection(view) { state }.also {

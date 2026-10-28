@@ -1,13 +1,13 @@
-# Собственный UI
+# Custom UI
 
-Редактор разделён на три слоя:
+The editor has three layers:
 
 ```text
 EditorSession → EditorTextController → single-host UI
               └→ DocumentInputController → MethodeTextField
 ```
 
-## Готовый Compose surface
+## Ready-made Compose surface
 
 ```kotlin
 @Composable
@@ -17,14 +17,11 @@ fun DocumentScreen(document: RichTextDocument) {
 }
 ```
 
-`MethodeTextField` и `MethodeBasicTextField` используют Foundation-only
-реализацию из `methode-editor-compose`. Toolbar, menus и Material theme остаются
-ответственностью приложения.
+`MethodeTextField` and `MethodeBasicTextField` use the Foundation-only implementation in `methode-editor-compose`. The application supplies its toolbar, menus and Material theme.
 
-## Контекстное меню документа
+## Document context menu
 
-`MethodeTextField` по умолчанию открывает системное контекстное меню платформы.
-Чтобы полностью заменить его собственным Compose UI, передайте слот `contextMenu`:
+By default, `MethodeTextField` opens the platform's system context menu. Supply the `contextMenu` slot to replace it completely with your own Compose UI:
 
 ```kotlin
 MethodeTextField(state, contextMenu = { menu ->
@@ -49,11 +46,9 @@ MethodeTextField(state, contextMenu = { menu ->
 })
 ```
 
-`menu.anchorBounds` задаёт прямоугольник точки вызова в координатах окна Compose.
-`performAction` выполняет действие редактора и закрывает меню; `dismiss` только
-закрывает его. Если слот задан, системное меню не открывается.
+`menu.anchorBounds` identifies the invocation rectangle in Compose window coordinates. `performAction` performs an editor action and closes the menu; `dismiss` only closes it. The system menu is not opened when the slot is supplied.
 
-## Собственный single-host UI без default renderer
+## Custom single-host UI without the default renderer
 
 ```kotlin
 val controller = EditorTextController(session)
@@ -67,23 +62,10 @@ controller.applyTextChange(
 )
 ```
 
-UI подписывается на `controller.subscribe { ... }`, отображает `controller.hosts`
-и отправляет structural/formatting commands через `controller.dispatch(...)`.
-`null` из `applyTextChange` означает, что изменение пока находится только в IME
-composition и ещё не попало в canonical document.
+Subscribe using `controller.subscribe { ... }`, display `controller.hosts`, and send structural or formatting commands through `controller.dispatch(...)`. A null result from `applyTextChange` means the change remains in IME composition and has not yet entered the canonical document.
 
-`EditorTextController` не владеет focus, layout, viewport или widget lifecycle.
-После завершения работы вызовите `dispose()`; это закрывает подписку controller,
-но не закрывает переданный `EditorSession`.
+`EditorTextController` does not own focus, layout, viewport or widget lifecycle. Call `dispose()` when finished; it closes the controller subscription but does not close the supplied `EditorSession`.
 
-Для собственного UI всего документа используйте `DocumentInputController` и
-`DocumentPoint`. Renderer сообщает layout и hit testing в документный registry;
-он не создаёт отдельный `TextFieldState`. Составной editor имеет один platform
-input backend, а выделение и структурные операции проходят через `EditorSession`.
+For a custom whole-document UI, use `DocumentInputController` and `DocumentPoint`. The renderer reports layout and hit testing to the document registry and does not create a separate `TextFieldState`. The composed editor uses one platform input backend; selection and structural operations go through `EditorSession`.
 
-Host приложения должен ограничивать editor viewport доступной областью над
-IME. При `Scaffold` используйте его padding, `consumeWindowInsets` и
-`imePadding`, если IME ещё не учтена родительским контейнером. Android Activity
-sample использует `enableEdgeToEdge` и manifest `adjustResize`. Document surface
-прокручивает collapsed caret в доступный viewport при вводе и изменении его
-размера; обычная ручная прокрутка не возвращает viewport к caret.
+The host application must constrain the editor viewport to the available area above the IME. With `Scaffold`, use its padding, `consumeWindowInsets` and `imePadding` if the parent has not already accounted for the IME. The sample Android Activity uses `enableEdgeToEdge` and manifest `adjustResize`. The document surface scrolls the collapsed caret into the available viewport on input and size changes; ordinary manual scrolling does not snap back to the caret.

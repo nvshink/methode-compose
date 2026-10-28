@@ -2,31 +2,42 @@ package dev.methode.editor.core
 
 /** A local UTF-16 range used by arbitrary text UI implementations. */
 public data class EditorTextRange(
+    /** Inclusive UTF-16 start of the local range. */
     public val start: Int,
+    /** Exclusive UTF-16 end of the local range. */
     public val endExclusive: Int,
     /** True when the native selection anchor is at [endExclusive]. */
     public val backward: Boolean = false,
 ) {
+    /** Whether the range has no selected text. */
     public val collapsed: Boolean get() = start == endExclusive
+    /** Anchor offset, accounting for selection direction. */
     public val anchor: Int get() = if (backward) endExclusive else start
+    /** Head offset, accounting for selection direction. */
     public val head: Int get() = if (backward) start else endExclusive
 }
 
 /** The text and local selection currently projected for one logical text host. */
 public data class EditorTextHostState(
+    /** Stable ID of the text host. */
     public val id: NodeId,
+    /** Text projected for the host. */
     public val text: String,
+    /** Local UTF-16 selection projected for the host. */
     public val selection: EditorTextRange,
 )
 
 /** The structural command produced by a block-start input rule. */
 public data class EditorBlockInputMatch(
+    /** Committed prefix removed when the input rule matches. */
     public val prefix: String,
+    /** Structural command applied after the prefix is removed. */
     public val command: EditorCommand,
 )
 
 /** Extensible matcher for committed text at the start of an editable block. */
 public fun interface EditorBlockInputRule {
+    /** Returns a matching prefix and command, or null when the text does not match. */
     public fun match(text: String, blockId: NodeId): EditorBlockInputMatch?
 }
 
@@ -67,8 +78,11 @@ private fun markerRule(marker: String, command: (NodeId) -> EditorCommand): Edit
  * remain the responsibility of the UI that consumes this controller.
  */
 public class EditorTextController(
+    /** Backing editor session. */
     public val session: EditorSession,
+    /** Whether operations are restricted to a single text host. */
     public val singleHost: Boolean = false,
+    /** Rules evaluated for committed block-start text. */
     public val blockInputRules: List<EditorBlockInputRule> = defaultEditorBlockInputRules(),
     /** Rejects commands that would create a block inside another block. */
     public val sequentialBlocksOnly: Boolean = false,
@@ -84,11 +98,16 @@ public class EditorTextController(
     private var subscription: EditorSubscription? = null
     private var disposed: Boolean = false
     private var snapshotState: EditorSnapshot = session.snapshot
+    /** Metadata for the session change that most recently produced [snapshotState]. */
+    public var lastChange: EditorChange? = null
+        private set
     private val buffers = LinkedHashMap<NodeId, Buffer>()
     private val listeners = mutableListOf<(EditorTextController) -> Unit>()
 
+    /** Current snapshot of the backing session. */
     public val snapshot: EditorSnapshot get() = snapshotState
 
+    /** Text hosts projected in document order. */
     public val hosts: List<EditorTextHostState>
         get() {
             val canonicalHosts = snapshotState.document.textHosts()
@@ -105,9 +124,13 @@ public class EditorTextController(
 
     init {
         applySnapshot(session.snapshot)
-        subscription = session.subscribe { change -> applySnapshot(change.snapshot) }
+        subscription = session.subscribe { change ->
+            lastChange = change
+            applySnapshot(change.snapshot)
+        }
     }
 
+    /** Returns the projected state of a text host by ID, or null. */
     public fun host(id: NodeId): EditorTextHostState? = directHostState(id)
 
     /** Subscribes to controller state changes without exposing Compose state. */
@@ -193,6 +216,7 @@ public class EditorTextController(
         return result
     }
 
+    /** Applies a local selection to the specified text host. */
     public fun setSelection(id: NodeId, selection: EditorTextRange): DispatchResult {
         val host = host(id) ?: return rejected(Diagnostic(DiagnosticCode.INVALID_FIELD, "Text host was not found.", nodeId = id))
         if (!selection.isValidFor(host.text)) {
@@ -236,6 +260,7 @@ public class EditorTextController(
         return snapshot.revision != beforeRevision
     }
 
+    /** Dispatches a command through the backing session. */
     public fun dispatch(command: EditorCommand): DispatchResult {
         if (sequentialBlocksOnly && command is EditorCommand.SplitBlock &&
             snapshot.document.blocks.none { it.id == command.blockId } &&
@@ -263,16 +288,20 @@ public class EditorTextController(
         return session.dispatch(command)
     }
 
+    /** Returns the ID of the preceding text host, or null. */
     public fun previousHostId(id: NodeId): NodeId? = snapshot.document.textHosts().let { hosts ->
         hosts.getOrNull(hosts.indexOfFirst { it.id == id } - 1)?.id
     }
 
+    /** Returns the ID of the following text host, or null. */
     public fun nextHostId(id: NodeId): NodeId? = snapshot.document.textHosts().let { hosts ->
         hosts.getOrNull(hosts.indexOfFirst { it.id == id } + 1)?.id
     }
 
+    /** Returns the enclosing list-item ID for a text host, or null. */
     public fun listItemIdForHost(id: NodeId): NodeId? = listItemIdForTextHost(snapshot.document, id)
 
+    /** Removes controller listeners and its session subscription without closing the session. */
     public fun dispose() {
         if (disposed) return
         disposed = true

@@ -22,7 +22,7 @@ toolbar uses `FlowRow` so it remains usable on narrow Android windows.
 Verified on Windows:
 
 ```text
-.\gradlew.bat :samples:composeApp:compileDebugKotlinAndroid
+.\gradlew.bat :samples:androidApp:compileDebugKotlin
 .\gradlew.bat :samples:composeApp:compileKotlinDesktop
 .\gradlew.bat :samples:composeApp:compileKotlinWasmJs
 .\gradlew.bat :samples:composeApp:compileKotlinIosArm64

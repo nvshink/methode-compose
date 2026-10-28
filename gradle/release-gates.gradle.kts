@@ -39,7 +39,7 @@ val targetCompilation = tasks.register("targetCompilation") {
     group = "verification"
     description = "Compiles the published sample on Android, Desktop, Wasm, and iOS targets."
     dependsOn(
-        ":samples:composeApp:compileDebugKotlinAndroid",
+        ":samples:androidApp:compileDebugKotlin",
         ":samples:composeApp:compileKotlinDesktop",
         ":samples:composeApp:compileKotlinWasmJs",
         ":samples:composeApp:compileKotlinIosArm64",

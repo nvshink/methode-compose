@@ -8,6 +8,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.ImeAction
+import platform.UIKit.UIKeyboardType
+import platform.UIKit.UIReturnKeyType
+import platform.UIKit.UITextAutocorrectionType
+import platform.UIKit.UITextAutocapitalizationType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 import platform.CoreGraphics.CGRectMake
@@ -71,15 +78,20 @@ private class DocumentInputTextView : UITextView(frame = CGRectMake(0.0, 0.0, 0.
                 val values = linkedMapOf<String, String>()
                 if (state.onClipboardWrite(action == NativeDocumentInputAction.Cut) { mime, value -> values[mime] = value }) {
                     val pasteboard = UIPasteboard.generalPasteboard
-                    values["text/plain"]?.let { pasteboard.string = it }
-                    values[MethodeClipboardMime]?.let { pasteboard.setValue(it, forPasteboardType = MethodeClipboardMime) }
+                    val item = mutableMapOf<Any?, Any>()
+                    values["text/plain"]?.let { item["public.utf8-plain-text"] = it }
+                    values["text/html"]?.let { item["public.html"] = it }
+                    values[MethodeClipboardMime]?.let { item[MethodeClipboardMime] = it }
+                    pasteboard.items = listOf(item)
+                    if (action == NativeDocumentInputAction.Cut) state.onClipboardCutCommitted()
                 } else state.onAction(action)
             }
             NativeDocumentInputAction.Paste -> {
                 val pasteboard = UIPasteboard.generalPasteboard
                 val plain = pasteboard.string
                 val internal = pasteboard.valueForPasteboardType(MethodeClipboardMime) as? String
-                if (plain != null || internal != null) state.onClipboardRead(plain.orEmpty(), internal)
+                val html = pasteboard.valueForPasteboardType("public.html") as? String
+                if (plain != null || internal != null || html != null) state.onClipboardRead(plain.orEmpty(), internal, html)
                 else state.onAction(action)
             }
             else -> state.onAction(action)
@@ -101,6 +113,13 @@ private class DocumentInputTextView : UITextView(frame = CGRectMake(0.0, 0.0, 0.
         }
         if (commandKey != null) {
             val input = commandKey.charactersIgnoringModifiers.orEmpty().lowercase()
+            if (input == "b" || input == "i") {
+                if (markedTextRange != null) {
+                    unmarkText()
+                    (delegate as? DocumentTextViewDelegate)?.publishCurrentText(this)
+                }
+                if (bridge?.onShortcut?.invoke(input) == true) return
+            }
             val action = when (input) {
                 "a" -> NativeDocumentInputAction.SelectAll
                 "c" -> NativeDocumentInputAction.Copy
@@ -216,6 +235,32 @@ internal actual fun NativeDocumentInputBridge(state: NativeDocumentInputState, m
                 }
             },
             update = { view ->
+                state.imeOptions?.let { options ->
+                    view.keyboardType = when (options.keyboardType) {
+                        KeyboardType.Number, KeyboardType.NumberPassword -> UIKeyboardType.UIKeyboardTypeNumberPad
+                        KeyboardType.Decimal -> UIKeyboardType.UIKeyboardTypeDecimalPad
+                        KeyboardType.Phone -> UIKeyboardType.UIKeyboardTypePhonePad
+                        KeyboardType.Email -> UIKeyboardType.UIKeyboardTypeEmailAddress
+                        KeyboardType.Uri -> UIKeyboardType.UIKeyboardTypeURL
+                        KeyboardType.Ascii -> UIKeyboardType.UIKeyboardTypeASCIICapable
+                        else -> UIKeyboardType.UIKeyboardTypeDefault
+                    }
+                    view.returnKeyType = when (options.imeAction) {
+                        ImeAction.Done -> UIReturnKeyType.UIReturnKeyDone
+                        ImeAction.Go -> UIReturnKeyType.UIReturnKeyGo
+                        ImeAction.Next -> UIReturnKeyType.UIReturnKeyNext
+                        ImeAction.Search -> UIReturnKeyType.UIReturnKeySearch
+                        ImeAction.Send -> UIReturnKeyType.UIReturnKeySend
+                        else -> UIReturnKeyType.UIReturnKeyDefault
+                    }
+                    view.autocorrectionType = if (options.autoCorrect) UITextAutocorrectionType.UITextAutocorrectionTypeYes else UITextAutocorrectionType.UITextAutocorrectionTypeNo
+                    view.autocapitalizationType = when (options.capitalization) {
+                        KeyboardCapitalization.Characters -> UITextAutocapitalizationType.UITextAutocapitalizationTypeAllCharacters
+                        KeyboardCapitalization.Words -> UITextAutocapitalizationType.UITextAutocapitalizationTypeWords
+                        KeyboardCapitalization.Sentences -> UITextAutocapitalizationType.UITextAutocapitalizationTypeSentences
+                        else -> UITextAutocapitalizationType.UITextAutocapitalizationTypeNone
+                    }
+                }
                 val blockChanged = delegate.activeBlockId != state.activeBlockId
                 delegate.activeBlockId = state.activeBlockId
                 delegate.bridge = state

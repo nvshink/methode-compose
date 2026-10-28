@@ -1,3 +1,3 @@
-# План заменён
+# Plan superseded
 
-Этот план local-first workspace sync относился к prototype. Новый optional KMP collaboration layer описан в [collaboration.md](collaboration.md) и реализуется только после стабилизации локальной transaction model по [implementation-plan.md](implementation-plan.md).
+This local-first workspace synchronization plan belonged to the prototype. The new optional KMP collaboration layer is described in [collaboration.md](collaboration.md) and is planned only after the local transaction model stabilizes under the [implementation plan](implementation-plan.md).

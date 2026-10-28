@@ -8,6 +8,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.ImeAction
 import kotlin.js.JsAny
 
 private fun createTextarea(
@@ -16,7 +19,8 @@ private fun createTextarea(
     onKey: (String, Int, Int, Int, Boolean, Boolean, Boolean, Boolean) -> Boolean,
     onBeforeInput: (String, Boolean) -> Boolean,
     onClipboardWrite: (Boolean, (String, String) -> Unit) -> Boolean,
-    onClipboardRead: (String, String?) -> Unit,
+    onClipboardCutCommitted: () -> Unit,
+    onClipboardRead: (String, String?, String?) -> Unit,
     onFocus: (Boolean) -> Unit,
 ): JsAny = js("""{
     const el = document.createElement('textarea');
@@ -62,12 +66,20 @@ private fun createTextarea(
         if (onClipboardWrite(false, (mime, value) => e.clipboardData.setData(mime, value))) e.preventDefault();
     });
     el.addEventListener('cut', e => {
-        if (onClipboardWrite(true, (mime, value) => e.clipboardData.setData(mime, value))) e.preventDefault();
+        // Never let the hidden textarea perform a native cut on failure.
+        e.preventDefault();
+        if (!e.clipboardData) return;
+        try {
+            if (onClipboardWrite(true, (mime, value) => e.clipboardData.setData(mime, value))) {
+                onClipboardCutCommitted();
+            }
+        } catch (_) { /* keep the document unchanged */ }
     });
     el.addEventListener('paste', e => {
         const internalJson = e.clipboardData.getData('application/x-methode+json') || null;
         const plainText = e.clipboardData.getData('text/plain');
-        onClipboardRead(plainText, internalJson);
+        const html = e.clipboardData.getData('text/html') || null;
+        onClipboardRead(plainText, internalJson, html);
         e.preventDefault();
     });
     el.addEventListener('input', () => {
@@ -88,6 +100,7 @@ private fun createTextarea(
 }""")
 
 private fun removeTextarea(el: JsAny): Unit = js("{ if (el.__selectionSuppressTimer != null) clearTimeout(el.__selectionSuppressTimer); el.__selectionSuppressTimer = null; el.remove(); }")
+private fun configureTextarea(el: JsAny, mode: String, action: String, capitalization: String, autoCorrect: Boolean, multiline: Boolean): Unit = js("{ el.inputMode = mode; el.enterKeyHint = action; el.autocapitalize = capitalization; el.spellcheck = autoCorrect; el.setAttribute('autocorrect', autoCorrect ? 'on' : 'off'); el.setAttribute('aria-multiline', String(multiline)); }")
 private fun textareaValue(el: JsAny): String = js("el.value")
 private fun textareaStart(el: JsAny): Int = js("el.selectionStart")
 private fun textareaEnd(el: JsAny): Int = js("el.selectionEnd")
@@ -98,14 +111,17 @@ private fun textareaCompositionStart(el: JsAny): Int = js("el.__compositionStart
 private fun textareaCompositionEnd(el: JsAny): Int = js("el.__compositionEnd ?? -1")
 private fun cancelTextareaComposition(el: JsAny): Unit = js("{ el.__composing = false; el.__compositionStart = -1; el.__compositionEnd = -1; el.__compositionBase = null; }")
 private fun copyTextarea(el: JsAny, cut: Boolean): Unit = js("{ el.focus({preventScroll:true}); document.execCommand(cut ? 'cut' : 'copy'); }")
-private fun readMenuClipboard(onRead: (String, String?) -> Unit, onFailure: () -> Unit): Unit = js("""{
+private fun readMenuClipboard(onRead: (String, String?, String?) -> Unit, onFailure: () -> Unit): Unit = js("""{
     navigator.clipboard.read().then(async items => {
-        let text = '', json = null;
+        let text = '', json = null, html = null;
         for (const item of items) {
             if (item.types.includes('text/plain')) text = await (await item.getType('text/plain')).text();
-            if (item.types.includes('web application/x-methode+json')) json = await (await item.getType('web application/x-methode+json')).text();
+            if (item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
+            const internalType = ['web application/x-methode+json', 'application/x-methode+json']
+                .find(type => item.types.includes(type));
+            if (internalType) json = await (await item.getType(internalType)).text();
         }
-        onRead(text, json);
+        onRead(text, json, html);
     }).catch(() => onFailure());
 }""")
 private fun synchronizeTextarea(el: JsAny, value: String, start: Int, end: Int, focused: Boolean, left: Float, top: Float): Unit = js("""{
@@ -150,6 +166,7 @@ private class DocumentDomInput {
             }
         },
         onKey = { key, start, end, length, ctrl, meta, shift, alt ->
+            if ((ctrl || meta) && bridge?.onShortcut?.invoke(key.lowercase()) == true) return@createTextarea true
             if (key == "ContextMenu" || key == "F10" && shift) {
                 bridge?.commands?.showContextMenu?.invoke()
                 return@createTextarea true
@@ -195,18 +212,42 @@ private class DocumentDomInput {
             }
         },
         onClipboardWrite = { cut, setData -> bridge?.onClipboardWrite(cut, setData) ?: false },
-        onClipboardRead = { plainText, internalJson -> bridge?.onClipboardRead(plainText, internalJson) },
+        onClipboardCutCommitted = { bridge?.onClipboardCutCommitted() },
+        onClipboardRead = { plainText, internalJson, html -> bridge?.onClipboardRead(plainText, internalJson, html) },
         onFocus = { bridge?.onFocusChange(it) },
     ) }
 
     fun synchronize(state: NativeDocumentInputState) {
         bridge = state
+        state.imeOptions?.let { options ->
+            configureTextarea(element, when (options.keyboardType) {
+                KeyboardType.Number, KeyboardType.NumberPassword -> "numeric"
+                KeyboardType.Decimal -> "decimal"
+                KeyboardType.Phone -> "tel"
+                KeyboardType.Email -> "email"
+                KeyboardType.Uri -> "url"
+                else -> "text"
+            }, when (options.imeAction) {
+                ImeAction.Done -> "done"
+                ImeAction.Go -> "go"
+                ImeAction.Next -> "next"
+                ImeAction.Previous -> "previous"
+                ImeAction.Search -> "search"
+                ImeAction.Send -> "send"
+                else -> "enter"
+            }, when (options.capitalization) {
+                KeyboardCapitalization.Characters -> "characters"
+                KeyboardCapitalization.Words -> "words"
+                KeyboardCapitalization.Sentences -> "sentences"
+                else -> "off"
+            }, options.autoCorrect, !options.singleLine)
+        }
         state.commands.performAction = { action ->
             when (action) {
                 NativeDocumentInputAction.Copy -> copyTextarea(element, false)
                 NativeDocumentInputAction.Cut -> copyTextarea(element, true)
                 NativeDocumentInputAction.Paste -> readMenuClipboard(
-                    { text, json -> bridge?.onClipboardRead(text, json) },
+                    { text, json, html -> bridge?.onClipboardRead(text, json, html) },
                     { bridge?.onAction(action) })
                 else -> bridge?.onAction(action)
             }

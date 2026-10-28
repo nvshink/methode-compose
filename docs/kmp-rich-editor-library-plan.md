@@ -1,3 +1,3 @@
-# План заменён
+# Plan superseded
 
-Ранний KMP-план заменён текущим [целевым планом](../new%20plan.md), [архитектурой](architecture.md) и [поэтапной реализацией](implementation-plan.md). Старые API-примеры и module names не являются целевыми.
+The early KMP plan is superseded by the [target plan](../new%20plan.md), [architecture](architecture.md) and [phased implementation plan](implementation-plan.md). Old API examples and module names are not the target.

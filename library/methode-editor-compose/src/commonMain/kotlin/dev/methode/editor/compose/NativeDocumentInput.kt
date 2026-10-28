@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -37,8 +39,13 @@ internal data class NativeDocumentInputState(
     val onKey: (NativeDocumentInputKey, NativeDocumentInputModifiers) -> Unit,
     val onAction: (NativeDocumentInputAction) -> Unit,
     val onClipboardWrite: (cut: Boolean, setData: (mime: String, value: String) -> Unit) -> Boolean,
-    val onClipboardRead: (text: String, internalJson: String?) -> Unit,
+    val onClipboardCutCommitted: () -> Unit,
+    val onClipboardRead: (text: String, internalJson: String?, html: String?) -> Unit,
     val onFocusChange: (Boolean) -> Unit,
+    /** Null preserves the document backend's existing configuration. */
+    val imeOptions: ImeOptions? = null,
+    val onImeAction: (ImeAction) -> Unit = {},
+    val onShortcut: (String) -> Boolean = { false },
 )
 
 /** UI requests use the live backend, including its platform clipboard and IME. */

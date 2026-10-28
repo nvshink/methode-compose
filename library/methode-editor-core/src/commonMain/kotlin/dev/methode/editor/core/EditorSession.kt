@@ -6,129 +6,238 @@ package dev.methode.editor.core
  * surrogate pair are rejected. [pathHint] is never authoritative.
  */
 public data class TextPosition(
+    /** Stable ID of the containing node. */
     public val parentId: NodeId,
+    /** UTF-16 offset within the text host. */
     public val offset: Int,
+    /** Optional non-authoritative path hint. */
     public val pathHint: List<Int> = emptyList(),
 )
 
 /** Logical/document-order direction. It is independent of visual bidi direction. */
-public enum class SelectionDirection { FORWARD, BACKWARD, COLLAPSED }
+public enum class SelectionDirection {
+    /** Anchor precedes head in document order. */
+    FORWARD,
+    /** Head precedes anchor in document order. */
+    BACKWARD,
+    /** Anchor and head resolve to the same position. */
+    COLLAPSED,
+}
 
+/** A directed text selection resolved into document-order start and end positions. */
 public data class ResolvedTextSelection(
+    /** Selection anchor; preserves the direction of the selection. */
     public val anchor: TextPosition,
+    /** Selection head; preserves the direction of the selection. */
     public val head: TextPosition,
+    /** Earlier position in document order. */
     public val start: TextPosition,
+    /** Later position in document order. */
     public val end: TextPosition,
+    /** Logical direction of the selection. */
     public val direction: SelectionDirection,
 )
 
+/** Identifier of a mark type in a schema. */
 public typealias MarkType = TypeId
 
+/** A directed text range or a structural selection in an editor document. */
 public sealed interface EditorSelection {
+    /**
+     * A directed text selection identified by anchor and head.
+     * @property anchor Selection anchor.
+     * @property head Selection head.
+     */
     public data class Text(public val anchor: TextPosition, public val head: TextPosition) : EditorSelection
-    /** Selection in the unified document projection, including atomic blocks. */
+    /**
+     * Selection in the unified document projection, including atomic blocks.
+     * @property anchor Selection anchor.
+     * @property head Selection head.
+     */
     public data class Range(public val anchor: DocumentPoint, public val head: DocumentPoint) : EditorSelection
+    /**
+     * Selects one node by ID.
+     * @property nodeId Stable ID of the selected node.
+     */
     public data class Node(public val nodeId: NodeId) : EditorSelection
+    /**
+     * Selects a set of blocks by ID.
+     * @property blockIds Stable IDs of the selected blocks.
+     */
     public data class Blocks(public val blockIds: List<NodeId>) : EditorSelection
+    /** Selects the entire document. */
     public data object All : EditorSelection
 }
 
+/** A text selection with anchor and head positions. */
 public typealias TextSelection = EditorSelection.Text
 
-public enum class EditorTransactionState { APPLIED, REJECTED }
+/** Whether a transaction was applied or rejected. */
+public enum class EditorTransactionState {
+    /** Transaction was committed. */
+    APPLIED,
+    /** Transaction was rejected. */
+    REJECTED,
+}
 
+/** Compatibility name for the transaction state. */
 public typealias TransactionState = EditorTransactionState
 
-public enum class TransactionOrigin { LOCAL, REMOTE, SYSTEM }
+/** Source of a transaction; only local edits enter local undo history. */
+public enum class TransactionOrigin {
+    /** Locally initiated change. */
+    LOCAL,
+    /** Change received from a remote source. */
+    REMOTE,
+    /** Change initiated by the host system. */
+    SYSTEM,
+}
 
+/** Metadata describing an attempted command and its revisions. */
 public data class EditorTransaction(
+    /** Command associated with this transaction. */
     public val command: EditorCommand,
+    /** Revision on which the transaction was based. */
     public val baseRevision: Long,
+    /** Revision after the transaction. */
     public val revision: Long,
+    /** Whether the attempted transaction was applied. */
     public val state: EditorTransactionState = EditorTransactionState.APPLIED,
+    /** Origin used for transaction and history handling. */
     public val origin: TransactionOrigin = TransactionOrigin.LOCAL,
 )
 
+/** Diagnostics and optional transaction metadata for a rejected operation. */
 public data class Rejection(
+    /** Diagnostics associated with the result. */
     public val diagnostics: List<Diagnostic>,
+    /** Transaction metadata, when available. */
     public val transaction: EditorTransaction? = null,
 ) {
+    /** First diagnostic explaining the rejection. */
     public val reason: Diagnostic get() = diagnostics.first()
+    /** Message of the first rejection diagnostic. */
     public val message: String get() = reason.message
 }
 
+/** Immutable view of a session's document, selection, active marks and revision. */
 public data class EditorSnapshot(
+    /** Canonical document in the snapshot. */
     public val document: RichTextDocument,
+    /** Current or requested selection. */
     public val selection: EditorSelection = EditorSelection.All,
+    /** Mark types active for subsequent text input. */
     public val activeMarks: Set<MarkType> = emptySet(),
+    /** Revision after the transaction. */
     public val revision: Long = 0L,
 )
 
+/** An accepted transaction and its resulting snapshot and change diagnostics. */
 public data class EditorChange(
+    /** Transaction metadata, when available. */
     public val transaction: EditorTransaction,
+    /** Current immutable editor snapshot. */
     public val snapshot: EditorSnapshot,
+    /** IDs of nodes affected by the accepted transaction. */
     public val changedNodeIds: Set<NodeId>,
+    /** Whether the transaction changed the selection. */
     public val selectionChanged: Boolean,
+    /** Diagnostics associated with the result. */
     public val diagnostics: List<Diagnostic> = emptyList(),
 )
 
+/** Diagnostics indicating that selection mapping used a fallback position. */
 public val EditorChange.selectionDiagnostics: List<Diagnostic>
     get() = diagnostics.filter { it.code == DiagnosticCode.SELECTION_FALLBACK }
 
+/** Whether a command was applied or rejected without changing the session. */
 public sealed interface DispatchResult {
+    /**
+     * An accepted command and the resulting change.
+     * @property change Accepted transaction and resulting snapshot.
+     */
     public data class Applied(public val change: EditorChange) : DispatchResult
+    /**
+     * A rejected command and its diagnostics.
+     * @property reason Reason the command was rejected.
+     */
     public data class Rejected(public val reason: Rejection) : DispatchResult
 }
 
+/** Compatibility name for a dispatch result. */
 public typealias TransactionResult = DispatchResult
+/** Compatibility name for a dispatch result. */
 public typealias OperationResult = DispatchResult
 
+/** Handle for removing a registered editor listener. */
 public fun interface EditorSubscription {
+    /** Removes the associated listener. */
     public fun close()
 }
 
+/** Compatibility name for an editor subscription. */
 public typealias Subscription = EditorSubscription
 
 /** Commands are values: applying one never mutates the input document. */
 public sealed interface EditorCommand {
     /** Applies several document mutations as one validated transaction/history entry. */
     public data class Atomic(
+        /** Commands to apply together. */
         public val commands: List<EditorCommand>,
         /** Optional directed selection in the resulting document, committed with its mutations. */
         public val finalSelection: EditorSelection? = null,
     ) : EditorCommand
 
+    /** Inserts text at a position or at the current text selection. */
     public data class InsertText(
+        /** Text to insert or use as replacement. */
         public val text: String,
+        /** Insertion position, or null to use the current selection. */
         public val position: TextPosition? = null,
+        /** Marks for inserted content, or null to use the active marks. */
         public val marks: List<Mark>? = null,
     ) : EditorCommand {
+        /** Creates an insertion with an explicit position. */
         public constructor(position: TextPosition, text: String) : this(text, position)
+        /** Creates an insertion using a set of marks. */
         public constructor(text: String, position: TextPosition?, marks: Set<Mark>) : this(text, position, marks.toList())
     }
 
     /** Replaces one resolved text range in one transaction. */
     public data class ReplaceText(
+        /** Text to insert or use as replacement. */
         public val text: String,
+        /** Start of the requested range, or null to use the current selection. */
         public val from: TextPosition? = null,
+        /** End of the requested range, or null to use the current selection. */
         public val to: TextPosition? = null,
+        /** Marks for inserted content, or null to use the active marks. */
         public val marks: List<Mark>? = null,
     ) : EditorCommand {
+        /** Creates a replacement for an explicit directed text range. */
         public constructor(from: TextPosition, to: TextPosition, text: String) : this(text, from, to)
     }
 
     /** Replaces a range while retaining the supplied inline marks. */
     public data class ReplaceInlineContent(
+        /** Inline content supplied to the operation. */
         public val content: List<RichTextNode>,
+        /** Start of the requested range, or null to use the current selection. */
         public val from: TextPosition? = null,
+        /** End of the requested range, or null to use the current selection. */
         public val to: TextPosition? = null,
     ) : EditorCommand
 
+    /** Deletes a text range, using the current selection when no range is supplied. */
     public data class DeleteText(
+        /** Start of the requested range, or null to use the current selection. */
         public val from: TextPosition? = null,
+        /** End of the requested range, or null to use the current selection. */
         public val to: TextPosition? = null,
     ) : EditorCommand {
+        /** Creates a deletion from a text selection. */
         public constructor(selection: EditorSelection.Text) : this(selection.anchor, selection.head)
+        /** Creates a deletion from UTF-16 offsets within one text host. */
         public constructor(parentId: NodeId, from: Int, to: Int) : this(
             TextPosition(parentId, from), TextPosition(parentId, to),
         )
@@ -136,157 +245,288 @@ public sealed interface EditorCommand {
 
     /** Replaces a document range, including atomic nodes. A newline splits blocks. */
     public data class ReplaceDocumentRange(
+        /** Text to insert or use as replacement. */
         public val text: String,
+        /** Start of the requested range, or null to use the current selection. */
         public val from: DocumentPoint? = null,
+        /** End of the requested range, or null to use the current selection. */
         public val to: DocumentPoint? = null,
+        /** Marks for inserted content, or null to use the active marks. */
         public val marks: List<Mark>? = null,
     ) : EditorCommand
 
+    /** Deletes a document range that can include block boundaries and atomic nodes. */
     public data class DeleteDocumentRange(
+        /** Start of the requested range, or null to use the current selection. */
         public val from: DocumentPoint? = null,
+        /** End of the requested range, or null to use the current selection. */
         public val to: DocumentPoint? = null,
     ) : EditorCommand
 
+    /** Splits a text block at an offset and assigns an ID to the new block. */
     public data class SplitBlock(
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** UTF-16 offset within the text host. */
         public val offset: Int? = null,
+        /** Stable ID assigned to the resulting new block. */
         public val newBlockId: NodeId = NodeId("${blockId.value}-split"),
+        /** Optional type for the newly created block. */
         public val newBlockType: TypeId? = null,
     ) : EditorCommand {
+        /** Creates a split at an explicit text position. */
         public constructor(position: TextPosition, newBlockId: NodeId = NodeId("${position.parentId.value}-split")) :
             this(position.parentId, position.offset, newBlockId)
     }
 
+    /** Merges a text block with a compatible following block. */
     public data class MergeBlock(
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** Optional ID of the block to merge with. */
         public val nextBlockId: NodeId? = null,
     ) : EditorCommand
 
+    /** Inserts a block at an index in the document or a parent container. */
     public data class InsertBlock(
+        /** Block to insert. */
         public val block: BlockNode,
+        /** Insertion or removal index within the parent. */
         public val index: Int = Int.MAX_VALUE,
+        /** Stable ID of the containing node. */
         public val parentId: NodeId? = null,
     ) : EditorCommand
 
     /** Moves one block into the document or into a block container. */
     public data class MoveBlock(
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** Stable ID of the containing node. */
         public val parentId: NodeId? = null,
+        /** Insertion or removal index within the parent. */
         public val index: Int = Int.MAX_VALUE,
     ) : EditorCommand
 
+    /**
+     * Removes the block identified by its stable ID.
+     * @property blockId Stable ID of the affected block.
+     */
     public data class DeleteBlock(public val blockId: NodeId) : EditorCommand
 
     /** Duplicates one block next to its current location. */
     public data class DuplicateBlock(
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** Stable ID assigned to the resulting new block. */
         public val newBlockId: NodeId = NodeId("${blockId.value}-copy"),
     ) : EditorCommand
 
+    /** Inserts a row in a table at the requested index. */
     public data class InsertTableRow(
+        /** Stable ID of the affected table. */
         public val tableId: NodeId,
+        /** Insertion or removal index within the parent. */
         public val index: Int = Int.MAX_VALUE,
+        /** Stable IDs of the affected blocks. */
         public val blockIds: List<NodeId> = emptyList(),
     ) : EditorCommand
 
+    /** Removes the row at an index from a table. */
     public data class DeleteTableRow(
+        /** Stable ID of the affected table. */
         public val tableId: NodeId,
+        /** Insertion or removal index within the parent. */
         public val index: Int,
     ) : EditorCommand
 
+    /** Inserts a column in a table at the requested index. */
     public data class InsertTableColumn(
+        /** Stable ID of the affected table. */
         public val tableId: NodeId,
+        /** Insertion or removal index within the parent. */
         public val index: Int = Int.MAX_VALUE,
+        /** Stable IDs of the affected blocks. */
         public val blockIds: List<NodeId> = emptyList(),
     ) : EditorCommand
 
+    /** Removes the column at an index from a table. */
     public data class DeleteTableColumn(
+        /** Stable ID of the affected table. */
         public val tableId: NodeId,
+        /** Insertion or removal index within the parent. */
         public val index: Int,
     ) : EditorCommand
 
+    /** Wraps the supplied blocks in an ordered or bullet list. */
     public data class WrapList(
+        /** Stable IDs of the affected blocks. */
         public val blockIds: List<NodeId>,
+        /** Whether to create an ordered list instead of a bullet list. */
         public val ordered: Boolean = false,
+        /** Stable ID assigned to the created list. */
         public val listId: NodeId = NodeId("list-${blockIds.firstOrNull()?.value ?: "new"}"),
+        /** IDs to assign to generated list items. */
         public val itemIds: List<NodeId> = emptyList(),
     ) : EditorCommand {
+        /** Creates a list containing a single block. */
         public constructor(blockId: NodeId, ordered: Boolean = false, listId: NodeId = NodeId("list-${blockId.value}")) :
             this(listOf(blockId), ordered, listId)
     }
 
+    /**
+     * Lifts a list item out of its containing list.
+     * @property itemId Stable ID of the affected list item.
+     */
     public data class LiftListItem(public val itemId: NodeId) : EditorCommand
 
+    /** Splits a list item and its text block into adjacent items. */
     public data class SplitListItem(
+        /** Stable ID of the affected list item. */
         public val itemId: NodeId,
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** UTF-16 offset within the text host. */
         public val offset: Int? = null,
+        /** Stable ID assigned to the new list item. */
         public val newItemId: NodeId = NodeId("${itemId.value}-split"),
+        /** Stable ID assigned to the resulting new block. */
         public val newBlockId: NodeId = NodeId("${blockId.value}-split"),
     ) : EditorCommand
 
+    /** Toggles a mark on the specified or current selection. */
     public data class ToggleMark(
+        /** Mark to apply or toggle. */
         public val mark: Mark,
+        /** Current or requested selection. */
         public val selection: EditorSelection? = null,
     ) : EditorCommand {
+        /** Creates a toggle for a built-in or extension mark type. */
         public constructor(type: MarkType) : this(markForType(type) ?: markForTypeOrExtension(type))
     }
 
+    /** Applies a link mark to the specified or current selection. */
     public data class SetLink(
+        /** Link destination. */
         public val href: String,
+        /** Optional link title. */
         public val title: String? = null,
+        /** Current or requested selection. */
         public val selection: EditorSelection? = null,
     ) : EditorCommand
 
+    /**
+     * Removes link marks from the specified or current selection.
+     * @property selection Selection to use; null uses the current selection.
+     */
     public data class RemoveLink(public val selection: EditorSelection? = null) : EditorCommand
 
+    /** Changes the level of a heading block. */
     public data class SetHeadingLevel(
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** Requested heading level. */
         public val level: Int,
     ) : EditorCommand
 
+    /** Changes a text block to the requested supported block type. */
     public data class SetBlockType(
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** Requested block or mark type. */
         public val type: TypeId,
+        /** Heading level used when converting to a heading. */
         public val headingLevel: Int = 1,
+        /** Optional code-block language. */
         public val language: String? = null,
     ) : EditorCommand
 
     /** Applies marker removal and its structural conversion in one transaction. */
     public data class ApplyBlockInputRule(
+        /** Stable ID of the affected block. */
         public val blockId: NodeId,
+        /** Input prefix to remove before applying the conversion. */
         public val prefix: String,
+        /** Structural command to apply after removing the prefix. */
         public val conversion: EditorCommand,
     ) : EditorCommand
 
+    /**
+     * Toggles the checked state of a todo block.
+     * @property blockId Stable ID of the affected block.
+     */
     public data class ToggleTodo(public val blockId: NodeId) : EditorCommand
 
+    /**
+     * Toggles the expanded state of a toggle block.
+     * @property blockId Stable ID of the affected block.
+     */
     public data class ToggleToggle(public val blockId: NodeId) : EditorCommand
 
+    /**
+     * Indents a block when its structure supports indentation.
+     * @property blockId Stable ID of the affected block.
+     */
     public data class IndentBlock(public val blockId: NodeId) : EditorCommand
 
+    /**
+     * Outdents a block when its structure supports outdentation.
+     * @property blockId Stable ID of the affected block.
+     */
     public data class OutdentBlock(public val blockId: NodeId) : EditorCommand
 
+    /**
+     * Changes the editor selection without editing document content.
+     * @property selection The new editor selection.
+     */
     public data class SetSelection(public val selection: EditorSelection) : EditorCommand
 
+    /** Reverts the most recent available local history entry. */
     public data object Undo : EditorCommand
+    /** Reapplies the most recently undone local history entry. */
     public data object Redo : EditorCommand
 }
 
+/** Compatibility name for an editor command. */
 public typealias EditorOperation = EditorCommand
 
+/** Controls whether editing, undo and redo are available in a session. */
 public data class EditorCapabilities(
+    /** Whether document-changing commands are allowed. */
     public val editable: Boolean = true,
+    /** Whether undo is enabled or currently available. */
     public val canUndo: Boolean = true,
+    /** Whether redo is enabled or currently available. */
     public val canRedo: Boolean = true,
 )
 
+/** Limits retained by a session's local undo and redo history. */
+public data class EditorHistoryLimits(
+    /** Maximum number of undo and redo entries retained together. */
+    public val maxEntries: Int = 100,
+    /** Maximum combined UTF-16 text characters retained across history snapshots. */
+    public val maxRetainedTextCharacters: Long = 1_000_000L,
+) {
+    init {
+        require(maxEntries >= 0) { "maxEntries must be non-negative." }
+        require(maxRetainedTextCharacters >= 0L) { "maxRetainedTextCharacters must be non-negative." }
+    }
+}
+
+/**
+ * Owns the current editor snapshot, command history and change subscriptions.
+ *
+ * Dispatch commands to modify the session and close each subscription when it
+ * is no longer needed. Closing the session removes listeners and rejects later
+ * commands. Local and non-local transactions have different history behavior;
+ * see [dispatch].
+ */
 public class EditorSession private constructor(
     initial: EditorSnapshot,
     private val schema: CompiledSchema,
     private val constraints: EditorConstraints,
     private val policy: DocumentPolicy,
     private val capabilities: EditorCapabilities,
+    private val historyLimits: EditorHistoryLimits,
 ) {
     private var current: EditorSnapshot = initial
     private var closed: Boolean = false
@@ -295,13 +535,22 @@ public class EditorSession private constructor(
     private val redoStack = mutableListOf<HistoryEntry>()
     private var historyGroup: HistoryGroup? = null
 
+    /** Current immutable editor snapshot. */
     public val snapshot: EditorSnapshot get() = current
+    /** Compiled schema used by this session. */
     public val compiledSchema: CompiledSchema get() = schema
+    /** Whether the session has been closed. */
     public val isClosed: Boolean get() = closed
+    /** Whether this session allows document changes. */
     public val isEditable: Boolean get() = capabilities.editable
+    /** Whether undo is enabled or currently available. */
     public val canUndo: Boolean get() = capabilities.canUndo && undoStack.isNotEmpty()
+    /** Whether redo is enabled or currently available. */
     public val canRedo: Boolean get() = capabilities.canRedo && redoStack.isNotEmpty()
+    /** Number of undo and redo entries currently retained. */
+    public val historyEntryCount: Int get() = undoStack.size + redoStack.size
 
+    /** Applies a command as a local transaction and returns its result. */
     public fun dispatch(command: EditorCommand): DispatchResult {
         return dispatch(command, TransactionOrigin.LOCAL)
     }
@@ -329,6 +578,13 @@ public class EditorSession private constructor(
         historyGroup = null
     }
 
+    /** Clears undo and redo history and ends the current typing group. */
+    public fun clearHistory() {
+        undoStack.clear()
+        redoStack.clear()
+        historyGroup = null
+    }
+
     /**
      * Folds the most recent accepted transaction into the one before it.
      * Compose input rules use this when a committed keystroke is immediately
@@ -340,8 +596,10 @@ public class EditorSession private constructor(
         val previous = undoStack.removeLast()
         undoStack += previous.copy(after = last.after)
         historyGroup = null
+        trimHistory()
     }
 
+    /** Registers a change listener and returns an idempotent subscription handle. */
     public fun subscribe(listener: (EditorChange) -> Unit): EditorSubscription {
         if (closed) return EditorSubscription { }
         listeners += listener
@@ -354,6 +612,7 @@ public class EditorSession private constructor(
         }
     }
 
+    /** Closes this session and removes its listeners; repeated calls have no effect. */
     public fun close() {
         if (closed) return
         closed = true
@@ -409,9 +668,9 @@ public class EditorSession private constructor(
             constraints == EditorConstraints() &&
             policy === AllowAllPolicy
         val fastTextEditDelta = if (fastTextEditCandidate) fastTextEditCharacterDelta(command, before) else null
-        val fastTextEdit = fastTextEditCandidate && fastTextEditDelta != null
-        if (fastTextEdit) {
-            val resultingCharacters = textLength(before.document.root).toLong() + fastTextEditDelta!!
+        val fastTextEdit = fastTextEditDelta != null
+        if (fastTextEditDelta != null) {
+            val resultingCharacters = textLength(before.document.root).toLong() + fastTextEditDelta
             if (resultingCharacters > constraints.maxCharacters) return rejected(
                 command,
                 Diagnostic(
@@ -499,8 +758,9 @@ public class EditorSession private constructor(
             } else {
                 undoStack += HistoryEntry(before, next)
             }
-            historyGroup = group
             redoStack.clear()
+            trimHistory()
+            historyGroup = group.takeIf { undoStack.lastOrNull()?.after == next }
         } else {
             historyGroup = null
             if (origin != TransactionOrigin.LOCAL) {
@@ -508,9 +768,30 @@ public class EditorSession private constructor(
                 undoStack.clear()
                 undoStack.addAll(rebased)
                 redoStack.clear()
+                trimHistory()
             }
         }
         return applied(command, next, changed, !selectionEquivalent(before.selection, next.selection), notify = true, transaction = transaction, diagnostics = diagnostics)
+    }
+
+    /** Drops oldest entries until both configured history limits are satisfied. */
+    private fun trimHistory() {
+        fun retainedTextCharacters(): Long = (undoStack.asSequence() + redoStack.asSequence())
+            .sumOf { entry -> textLength(entry.before.document.root).toLong() + textLength(entry.after.document.root).toLong() }
+
+        var retainedCharacters = retainedTextCharacters()
+        while (historyEntryCount > historyLimits.maxEntries || retainedCharacters > historyLimits.maxRetainedTextCharacters) {
+            // Undo entries are chronological; discard the oldest first. In the
+            // redo stack, index zero is the farthest redo and can be discarded
+            // while preserving the next action to redo.
+            val removed = when {
+                undoStack.isNotEmpty() -> undoStack.removeAt(0)
+                redoStack.isNotEmpty() -> redoStack.removeAt(0)
+                else -> return
+            }
+            retainedCharacters -= textLength(removed.before.document.root).toLong() +
+                textLength(removed.after.document.root).toLong()
+        }
     }
 
     private fun applied(
@@ -561,7 +842,13 @@ public class EditorSession private constructor(
         return DispatchResult.Rejected(Rejection(diagnostics, transaction))
     }
 
+    /** Factory methods for validated editor sessions. */
     public companion object {
+        /**
+         * Normalizes and validates the initial document and creates a session.
+         *
+         * @throws IllegalStateException if the document, initial selection or active marks are invalid.
+         */
         public fun create(
             document: RichTextDocument,
             schema: CompiledSchema = RichTextSchemas.compiled,
@@ -570,6 +857,7 @@ public class EditorSession private constructor(
             selection: EditorSelection = EditorSelection.All,
             activeMarks: Set<MarkType> = emptySet(),
             capabilities: EditorCapabilities = EditorCapabilities(),
+            historyLimits: EditorHistoryLimits = EditorHistoryLimits(),
         ): EditorSession {
             // Editor snapshots retain only author content; a synthetic trailing
             // paragraph is an optional normalization affordance, not document data.
@@ -578,9 +866,14 @@ public class EditorSession private constructor(
             check(validation.isValid) { validation.diagnostics.joinToString { it.message } }
             check(validateSelection(normalized, selection) == null) { "Initial selection is invalid." }
             check(activeMarks.all { it in schema.marks }) { "Initial active marks are not supported by the schema." }
-            return EditorSession(EditorSnapshot(normalized, selection, activeMarks.toSet(), 0L), schema, constraints, policy, capabilities)
+            return EditorSession(EditorSnapshot(normalized, selection, activeMarks.toSet(), 0L), schema, constraints, policy, capabilities, historyLimits)
         }
 
+        /**
+         * Compiles the supplied schema, then creates a validated session.
+         *
+         * @throws IllegalStateException if schema compilation or initial validation fails.
+         */
         public fun create(
             document: RichTextDocument,
             schema: RichTextSchema,
@@ -589,7 +882,8 @@ public class EditorSession private constructor(
             selection: EditorSelection = EditorSelection.All,
             activeMarks: Set<MarkType> = emptySet(),
             capabilities: EditorCapabilities = EditorCapabilities(),
-        ): EditorSession = create(document, schema.compile().getOrThrow(), constraints, policy, selection, activeMarks, capabilities)
+            historyLimits: EditorHistoryLimits = EditorHistoryLimits(),
+        ): EditorSession = create(document, schema.compile().getOrThrow(), constraints, policy, selection, activeMarks, capabilities, historyLimits)
     }
 }
 
@@ -633,6 +927,7 @@ public fun RichTextDocument.resolveTextSelection(selection: EditorSelection.Text
     return ResolvedTextSelection(selection.anchor, selection.head, range.start, range.end, direction)
 }
 
+/** Returns the logical direction of a text selection, or null when it cannot be resolved. */
 public fun RichTextDocument.selectionDirection(selection: EditorSelection.Text): SelectionDirection? =
     resolveTextSelection(selection)?.direction
 
@@ -862,7 +1157,9 @@ public fun normalizeDocumentSelection(
 
 /** Result of a pure document-range preview, including the canonical resulting caret. */
 public data class DocumentReplacementPreview(
+    /** Canonical document in the snapshot. */
     public val document: RichTextDocument,
+    /** Current or requested selection. */
     public val selection: EditorSelection,
 )
 

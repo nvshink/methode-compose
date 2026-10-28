@@ -1,36 +1,26 @@
-# Compose Multiplatform и платформы
+# Compose Multiplatform and platforms
 
-## 1. Общий принцип
+## 1. Common principle
 
-Android, iOS, Desktop/JVM и Web/Wasm являются first-class targets. Document model, commands, transactions и основное Compose behavior общие. Платформенными остаются только реальные различия input, clipboard, accessibility и window integration.
+Android, iOS, Desktop/JVM and Web/Wasm are first-class targets. The document model, commands, transactions and main Compose behavior are shared. Only actual differences in input, clipboard, accessibility and window integration remain platform-specific.
 
 ## 2. Common Compose surface
 
-`methode-editor-core` предоставляет document editing path и single-host text path:
+Core provides document editing and single-host text paths:
 
-- `EditorSession` хранит canonical document, schema validation и транзакции;
-- `DocumentInputController` связывает один native input context с активным text block и cross-block `EditorSelection`;
-- transient IME composition и локальное UTF-16 selection публикуются через document input contract;
-- `EditorTextController` сохраняет отдельный API для basic single-host field.
+- EditorSession owns the canonical document, schema validation and transactions.
+- DocumentInputController connects one native input context to the active text block and cross-block EditorSelection.
+- Transient IME composition and local UTF-16 selection are published through the document input contract.
+- EditorTextController retains a separate API for the basic single-host field.
 
-`methode-editor-compose` предоставляет:
+The Compose module provides stable MethodeEditorState as the document API over the session and document input controller; MethodeBasicTextField over EditorTextController; rememberMethodeEditorState and lifecycle cleanup; a lazy block viewport; one document input backend and transient IME composition; document selection and focus mapping and layout registry; read-only and editable renderer slots; decorations and semantics; and common keyboard and pointer behavior where Compose APIs suffice.
 
-- `@Stable MethodeEditorState` как Compose document API над `EditorSession` и `DocumentInputController`;
-- `MethodeBasicTextField` как Compose adapter над `EditorTextController`;
-- `rememberMethodeEditorState` и lifecycle cleanup;
-- block-based lazy viewport;
-- один document-level input backend и transient IME composition;
-- document-level selection/focus mapping и layout registry;
-- read-only и editable block renderer slots;
-- decorations и semantics;
-- common keyboard/pointer behavior, где Compose API достаточно.
-
-Base module Foundation-only. Material toolbar, dialogs и menus демонстрируются в sample и не входят в обязательный dependency graph.
+The base module is Foundation-only. Material toolbars, dialogs and menus are demonstrated in the sample and are not mandatory dependencies.
 
 ## 3. Editing topology
 
 ```text
-Document input backend (один на документ)
+Document input backend (one per document)
 └── Lazy viewport
     ├── paragraph/heading/list item → text layout renderer
     ├── structural container        → common Compose layout
@@ -38,95 +28,55 @@ Document input backend (один на документ)
     └── custom node                 → renderer + layout/hit-test contract
 ```
 
-Canonical model — единственный persistent source of truth. `DocumentTextIndex`
-задаёт виртуальные координаты для текста и атомарных узлов без общей строки.
-`DocumentInputController` хранит transient composition buffer для активного
-блока; native backend показывает IME только этот контекст. Пока composition
-активна, синхронизация сохраняет её локальный buffer. Если canonical document,
-selection или mark меняются извне и делают composition устаревшей, controller
-отменяет preview и восстанавливает актуальный canonical text/selection. Commit
-применяет composition как одну document transaction.
+The canonical model is the only persistent source of truth. DocumentTextIndex defines virtual coordinates for text and atomic nodes without a shared string. DocumentInputController maintains a transient composition buffer for the active block; the native backend shows the IME only that context. Synchronization preserves the local buffer while composition is active. If an external document, selection or mark change makes composition stale, the controller cancels the preview and restores current canonical text and selection. Commit applies composition as one document transaction.
 
-Cross-block selection принадлежит editor model. Enter/Backspace, keyboard
-extension, focus transfer и lazy disposal обязаны сохранять selection anchors.
-`MethodeBasicTextField` сохраняет собственный single-host `TextFieldState`;
-`MethodeTextField` не создаёт поле для каждого блока.
+Cross-block selection belongs to the editor model. Enter/Backspace, keyboard extension, focus transfer and lazy disposal must preserve selection anchors. MethodeBasicTextField retains its own single-host TextFieldState; MethodeTextField does not create a field per block.
 
 ## 4. Platform input backends
 
-- Android: один `InputConnection` через Compose platform text input.
-- iOS: один interop `UITextView` с локальным контекстом активного блока.
-- Desktop/JVM: один Swing `JTextArea` input client.
-- Web/Wasm: один скрытый DOM `textarea`, обрабатывающий `input`, selection, keydown и composition events.
+- Android: one InputConnection through Compose platform text input.
+- iOS: one interop UITextView with the active block's local context.
+- Desktop/JVM: one Swing JTextArea input client.
+- Web/Wasm: one hidden DOM textarea handling input, selection, keydown and composition events.
 
-Все backend-ы переводят platform selection и composition в команды одного
-`DocumentInputController`; renderer-ы рисуют документ независимо от них.
+All backends translate platform selection and composition into commands for one DocumentInputController; renderers draw the document independently.
 
-### Текущая проверка
+### Recorded verification
 
-Эти четыре adapter-а существуют как прототипы, но их наличие не означает
-production-ready support. Проверки 2026-10-02 подтвердили compile для Desktop/JVM
-library/sample, Android library/debug APK, Wasm library/sample/link/webpack и Kotlin/Native
-iOS Arm64 library/sample klib cross-compilation. iOS final Apple linking,
-simulator и device behavior требуют macOS и Apple tooling.
-Wasm IAB smoke подтвердил render, ровно одно native textarea, pointer caret,
-cross-block Enter с вводом в новый suffix block, boundary Backspace merge,
-undo/redo и clipboard copy/cut с plain text и `application/x-methode+json`.
-Table smoke подтвердил TSV/structured copy полной grid, сохранение 2×2 при
-удалении selected text, undo, row-major Tab и cross-block Shift+Right selection.
-UTF-16 emoji insertion/navigation/backspace также прошли. Повторная browser
-проверка подтвердила исправления: rich paste восстанавливает два абзаца, один
-undo/redo отменяет/возвращает вставку, quote→code drag через table сохраняет focus.
-Pixel 7 Pro с Gboard прошёл real software typing, Enter, boundary Backspace,
-Undo/Redo, touch long press/drag через два абзаца с ручками и удаление диапазона.
-Windows Desktop прошёл native typing, Enter/Backspace, mouse range через три
-блока, cut/paste и undo/redo. Шаги и снимки: [runtime evidence](evidence/README.md).
-Android запрашивает автокоррекцию через `TYPE_TEXT_FLAG_AUTO_CORRECT`.
-Gboard candidate replacement и undo/redo прошли. Android sample учитывает IME
-insets; caret после открытия клавиатуры остаётся видимым. Проверены ручная
-прокрутка без snap-back и touch edge-autoscroll с anchor вне viewport.
-Android hardware cut/paste/undo/redo прошли; shortcuts, пришедшие напрямую в
-Compose, обрабатывает `KeyInputModifierNode` document input node.
-Samsung Keyboard, VoiceOver, TalkBack, screen readers, CJK IME, offscreen
-drag/autoscroll на остальных платформах, полная lifecycle матрица, clipboard interoperability across
-applications и browser matrix не проверены. Release support remains gated on the platform checks in
-sections 5–8.
+The adapters exist as prototypes, which does not establish production support. On 2026-10-02 the recorded builds covered Desktop/JVM library and sample, Android library and debug APK, Wasm library/sample compilation, linking and webpack, and Kotlin/Native iOS Arm64 library/sample klib cross-compilation. Apple final linking and simulator/device behavior require macOS and Apple tooling.
+
+The Wasm IAB smoke covered rendering, exactly one native textarea, pointer caret, cross-block Enter, boundary Backspace merge, undo/redo, plain-text and internal JSON clipboard, table TSV/structured copy, grid-preserving delete/undo, row-major Tab, cross-block Shift+Right, and UTF-16 emoji insertion/navigation/backspace. A repeat check confirmed two-paragraph rich paste with one undo/redo and focus retention during quote-to-code drag through a table.
+
+A Pixel 7 Pro with Gboard passed software typing, Enter, boundary Backspace, undo/redo, two-paragraph touch selection and range deletion. Windows Desktop passed native typing, Enter/Backspace, mouse range across three blocks, cut/paste and undo/redo. See [runtime evidence](evidence/README.md).
+
+Android requests autocorrection with TYPE_TEXT_FLAG_AUTO_CORRECT. Gboard candidate replacement and undo/redo passed. The sample accounts for IME insets; caret visibility after keyboard opening, manual scrolling without snap-back, touch edge-autoscroll with an offscreen anchor and hardware cut/paste/undo/redo passed. Shortcuts delivered directly to Compose are handled by the document input KeyInputModifierNode.
+
+Samsung Keyboard, VoiceOver, TalkBack and other screen readers, CJK IME, offscreen drag/autoscroll on other platforms, the full lifecycle matrix, cross-application clipboard interoperability and the browser matrix were not verified. Release support remains gated on sections 5–8.
 
 ## 5. Android
 
-Проверяются Gboard, Samsung Keyboard, CJK composition, emoji, autocorrect, voice input, hardware keyboard, selection handles, TalkBack, clipboard MIME, process/activity recreation и window insets.
-
-Android implementation не использует WebView и не поддерживает отдельную document model.
+Verify Gboard, Samsung Keyboard, CJK composition, emoji, autocorrect, voice input, hardware keyboard, selection handles, TalkBack, clipboard MIME, process/activity recreation and window insets. Android does not use WebView or a separate document model.
 
 ## 6. iOS
 
-Проверяются software/hardware keyboards, marked text, autocorrection, dictation, emoji, selection handles, VoiceOver, clipboard UTTypes и lifecycle restoration. UIKit interop допускается только внутри узкого adapter для отсутствующей Compose capability.
+Verify software/hardware keyboards, marked text, autocorrection, dictation, emoji, selection handles, VoiceOver, clipboard UTTypes and lifecycle restoration. UIKit interop is limited to a narrow adapter for unavailable Compose capabilities.
 
 ## 7. Desktop/JVM
 
-Проверяются Windows/macOS/Linux shortcuts, dead keys, IME, mouse drag selection, context menus, multi-window focus, clipboard flavors и screen readers на заявленной support matrix.
+Verify Windows/macOS/Linux shortcuts, dead keys, IME, mouse drag selection, context menus, multi-window focus, clipboard flavors and screen readers across the declared support matrix.
 
 ## 8. Web/Wasm
 
-Проверяются browser text input/composition, clipboard permission fallback, pointer/touch selection, focus after DOM/canvas lifecycle, browser shortcuts и accessibility tree. Web использует Compose Multiplatform renderer, а не отдельный React/DOM editor.
+Verify browser input/composition, clipboard permission fallback, pointer/touch selection, focus after DOM/canvas lifecycle, browser shortcuts and accessibility tree. Web uses the Compose Multiplatform renderer, not a separate React/DOM editor. Supported browsers are fixed before v0.1 according to the actual Compose/Wasm compatibility matrix.
 
-Поддерживаемые browsers фиксируются перед v0.1 по реальной Compose/Wasm compatibility matrix.
+## 9. Clipboard and drag/drop
 
-## 9. Clipboard и drag/drop
-
-Platform adapter переводит platform MIME/flavors в общий `ClipboardContent`. v0.1 обязан читать/писать internal JSON fragment и plain text. Markdown/HTML подключаются только вместе с adapters и sanitization.
-
-Drag/drop block behavior не входит в v0.1; platform hooks появляются в v0.3 вместе с рабочим feature, а не заранее.
+The platform adapter converts MIME/flavors to common ClipboardContent. v0.1 must read and write internal JSON fragments and plain text. Markdown and HTML are added with adapters and sanitization. Block drag/drop is outside v0.1; platform hooks arrive with a working v0.3 feature, not in advance.
 
 ## 10. Accessibility
 
-Для каждой платформы обязательны keyboard-only editing, visible focus, correct semantics, screen-reader labels/states, announcements ошибок и non-color-only feedback. Atomic/custom renderer обязан предоставить fallback semantics; отсутствие accessible behavior блокирует его выпуск.
+Every platform requires keyboard-only editing, visible focus, correct semantics, screen-reader labels and states, error announcements and feedback that does not rely only on color. Atomic and custom renderers must provide fallback semantics; inaccessible behavior blocks release.
 
-## 11. Адаптивность и host UI
+## 11. Adaptivity and host UI
 
-Библиотека не диктует toolbar/navigation layout. Document host использует
-`MethodeEditorState` и document commands/capabilities; basic single-host host
-может использовать `EditorTextController`. Host решает, использовать ли
-toolbar, bottom sheet, context menu или keyboard-only UI. Editor корректно
-работает при изменении constraints, orientation и window size без изменения
-document state.
+The library does not dictate toolbar or navigation layout. A document host uses MethodeEditorState and document commands/capabilities; a basic single-host integration can use EditorTextController. The host chooses toolbar, bottom sheet, context menu or keyboard-only UI. The editor must handle changes in constraints, orientation and window size without changing document state.

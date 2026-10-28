@@ -2,10 +2,14 @@ package dev.methode.editor.core
 
 /** A logical editable host inside a document, independent of any UI text field. */
 public data class TextHost(
+    /** Stable ID of the editable host. */
     public val id: NodeId,
+    /** Inline nodes belonging to the host. */
     public val content: List<RichTextNode>,
 ) {
+    /** Text projection of the inline content; chips occupy U+FFFC. */
     public val text: String get() = inlineText(content)
+    /** Length of the text projection in UTF-16 code units. */
     public val length: Int get() = text.length
 }
 

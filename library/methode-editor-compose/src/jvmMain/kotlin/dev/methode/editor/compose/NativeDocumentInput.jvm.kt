@@ -25,11 +25,13 @@ import javax.swing.event.DocumentListener
 
 private const val MethodeClipboardMime = "application/x-methode+json"
 private val MethodeClipboardFlavor = DataFlavor("$MethodeClipboardMime;class=java.lang.String")
+private val HtmlClipboardFlavor = DataFlavor("text/html;class=java.lang.String")
 
 private class MethodeTransferable(private val values: Map<String, String>) : Transferable {
     private val flavors = buildList {
         if ("text/plain" in values) add(DataFlavor.stringFlavor)
         if (MethodeClipboardMime in values) add(MethodeClipboardFlavor)
+        if ("text/html" in values) add(HtmlClipboardFlavor)
     }.toTypedArray()
 
     override fun getTransferDataFlavors(): Array<DataFlavor> = flavors
@@ -37,23 +39,31 @@ private class MethodeTransferable(private val values: Map<String, String>) : Tra
     override fun getTransferData(flavor: DataFlavor): Any = when (flavor) {
         DataFlavor.stringFlavor -> values["text/plain"] ?: throw java.awt.datatransfer.UnsupportedFlavorException(flavor)
         MethodeClipboardFlavor -> values[MethodeClipboardMime] ?: throw java.awt.datatransfer.UnsupportedFlavorException(flavor)
+        HtmlClipboardFlavor -> values["text/html"] ?: throw java.awt.datatransfer.UnsupportedFlavorException(flavor)
         else -> throw java.awt.datatransfer.UnsupportedFlavorException(flavor)
     }
 }
 
-private fun writeJvmClipboard(values: Map<String, String>) {
+internal fun writeJvmClipboard(values: Map<String, String>) {
     if (values.isEmpty()) return
     Toolkit.getDefaultToolkit().systemClipboard.setContents(MethodeTransferable(values), null)
 }
 
-private fun readJvmClipboard(state: NativeDocumentInputState): Boolean {
-    val contents = Toolkit.getDefaultToolkit().systemClipboard.getContents(null) ?: return false
+internal fun readJvmClipboardContent(): MethodeEditorClipboardContent? {
+    val contents = Toolkit.getDefaultToolkit().systemClipboard.getContents(null) ?: return null
     val hasPlain = contents.isDataFlavorSupported(DataFlavor.stringFlavor)
     val hasInternal = contents.isDataFlavorSupported(MethodeClipboardFlavor)
-    if (!hasPlain && !hasInternal) return false
+    val htmlFlavor = contents.transferDataFlavors.firstOrNull { it.isMimeTypeEqual("text/html") && it.isFlavorTextType }
+    if (!hasPlain && !hasInternal && htmlFlavor == null) return null
     val text = if (hasPlain) contents.getTransferData(DataFlavor.stringFlavor) as? String ?: "" else ""
     val internal = if (hasInternal) contents.getTransferData(MethodeClipboardFlavor) as? String else null
-    state.onClipboardRead(text, internal)
+    val html = htmlFlavor?.let { runCatching { it.getReaderForText(contents).use { reader -> reader.readText() } }.getOrNull() }
+    return MethodeEditorClipboardContent(internalJson = internal, plainText = text, html = html)
+}
+
+private fun readJvmClipboard(state: NativeDocumentInputState): Boolean {
+    val content = readJvmClipboardContent() ?: return false
+    state.onClipboardRead(content.plainText, content.internalJson, content.html)
     return true
 }
 
@@ -112,6 +122,14 @@ private class DocumentInputClient : JTextArea() {
                     shift = event.isShiftDown,
                     alt = event.isAltDown,
                 )
+                if ((modifiers.ctrl || modifiers.meta) && event.keyCode in setOf(KeyEvent.VK_B, KeyEvent.VK_I)) {
+                    if (composition != null) { inputContext?.endComposition(); composition = null }
+                    flushPendingTextUpdate()
+                    if (bridge?.onShortcut?.invoke(if (event.keyCode == KeyEvent.VK_B) "b" else "i") == true) {
+                        event.consume()
+                        return
+                    }
+                }
                 if (event.keyCode == KeyEvent.VK_CONTEXT_MENU || event.keyCode == KeyEvent.VK_F10 && event.isShiftDown) {
                     bridge?.commands?.showContextMenu?.invoke()
                     event.consume()
@@ -205,7 +223,10 @@ private class DocumentInputClient : JTextArea() {
             NativeDocumentInputAction.Copy, NativeDocumentInputAction.Cut -> {
                 val values = linkedMapOf<String, String>()
                 if (state.onClipboardWrite(action == NativeDocumentInputAction.Cut) { mime, value -> values[mime] = value }) {
-                    try { writeJvmClipboard(values) } catch (_: Exception) { /* headless or denied clipboard */ }
+                    try {
+                        writeJvmClipboard(values)
+                        if (action == NativeDocumentInputAction.Cut) state.onClipboardCutCommitted()
+                    } catch (_: Exception) { /* headless or denied clipboard: retain selection */ }
                 } else state.onAction(action)
             }
             NativeDocumentInputAction.Paste -> {

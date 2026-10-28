@@ -28,6 +28,7 @@ import dev.methode.editor.core.TextPosition
 import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.TypeId
+import dev.methode.editor.core.textHosts
 import dev.methode.editor.core.NodeId
 import dev.methode.editor.core.HeadingNode
 import dev.methode.editor.core.Link
@@ -46,6 +47,141 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class MethodeEditorStateTest {
+    @Test
+    fun pastingSingleParagraphWithChipCreatesFreshIdsForEachInsertion() {
+        for (documentSelection in listOf(false, true)) {
+            val source = NodeId("inline-copy")
+            val target = NodeId("inline-paste")
+            val chip = ChipNode(NodeId("inline-chip"), "@Mila", mapOf("user" to "42"))
+            val document = RichTextDocument(DocumentId("inline-test"), listOf(
+                ParagraphNode(source, listOf(TextNode("Hi "), chip)),
+                ParagraphNode(target, listOf(TextNode("target"))),
+            ))
+            val state = MethodeEditorState(EditorSession.create(document, selection = EditorSelection.Text(
+                TextPosition(source, 0), TextPosition(source, 4))))
+            val copied = assertNotNull(state.copySelection())
+            val clipboard = MethodeEditorClipboardContent(internalJson = assertNotNull(copied.internalJson), plainText = copied.plainText)
+            repeat(2) {
+                val position = state.document.textHosts().single { host -> host.id == target }.length
+                val selection = if (documentSelection) EditorSelection.Range(DocumentPoint.Text(target, position), DocumentPoint.Text(target, position))
+                    else EditorSelection.Text(TextPosition(target, position), TextPosition(target, position))
+                state.setSelection(selection)
+                assertIs<DispatchResult.Applied>(state.paste(if (it == 0) copied else clipboard))
+            }
+            val chips = state.document.textHosts().flatMap { it.content.filterIsInstance<ChipNode>() }
+            assertEquals(3, chips.size)
+            assertEquals(3, chips.map { it.id }.toSet().size)
+            assertTrue(chips.all { it.payload == chip.payload })
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun richPasteCaretUsesLogicalChipLengthInsideFinalQuote() {
+        val first = NodeId("quote-copy-first")
+        val quote = NodeId("quote-copy-wrapper")
+        val quoteText = NodeId("quote-copy-inner")
+        val target = NodeId("quote-paste-target")
+        val chip = ChipNode(NodeId("quote-chip"), "@Mila", mapOf("user" to "42"))
+        val document = RichTextDocument(DocumentId("quote-clipboard"), listOf(
+            ParagraphNode(first, listOf(TextNode("First"))),
+            QuoteNode(quote, listOf(ParagraphNode(quoteText, listOf(TextNode("Hi "), chip)))),
+            ParagraphNode(target, listOf(TextNode("target"))),
+        ))
+        val state = MethodeEditorState(EditorSession.create(document, selection = EditorSelection.Range(
+            DocumentPoint.Text(first, 0), DocumentPoint.Text(quoteText, 4))))
+        val copied = assertNotNull(state.copySelection())
+        state.setSelection(EditorSelection.Range(DocumentPoint.Text(target, 6), DocumentPoint.Text(target, 6)))
+        assertIs<DispatchResult.Applied>(state.paste(MethodeEditorClipboardContent(
+            internalJson = assertNotNull(copied.internalJson), plainText = copied.plainText)))
+        val caret = assertIs<EditorSelection.Range>(state.selection).head as DocumentPoint.Text
+        val host = state.document.textHosts().single { it.id == caret.blockId }
+        assertEquals(4, caret.offset)
+        assertEquals(4, host.length)
+        assertEquals(chip.payload, assertIs<ChipNode>(host.content.last()).payload)
+        assertEquals(2, state.document.blocks.filterIsInstance<QuoteNode>().size)
+        state.dispose()
+    }
+
+    @Test
+    fun richPasteEndsAfterChipInFinalParagraph() {
+        val first = NodeId("copy-first")
+        val last = NodeId("copy-last")
+        val target = NodeId("paste-after-chip")
+        val chip = ChipNode(NodeId("last-chip"), "@Mila", mapOf("user" to "42"))
+        val document = RichTextDocument(DocumentId("clipboard-chip-end"), listOf(
+            ParagraphNode(first, listOf(TextNode("First"))),
+            ParagraphNode(last, listOf(TextNode("Hi "), chip)),
+            ParagraphNode(target, listOf(TextNode("target"))),
+        ))
+        val state = MethodeEditorState(EditorSession.create(document, selection = EditorSelection.Range(
+            DocumentPoint.Text(first, 0), DocumentPoint.Text(last, 4))))
+        val copied = assertNotNull(state.copySelection())
+        state.setSelection(EditorSelection.Range(DocumentPoint.Text(target, 6), DocumentPoint.Text(target, 6)))
+        assertIs<DispatchResult.Applied>(state.paste(MethodeEditorClipboardContent(
+            internalJson = assertNotNull(copied.internalJson), plainText = copied.plainText)))
+        val caret = assertIs<EditorSelection.Range>(state.selection).head as DocumentPoint.Text
+        val host = state.document.textHosts().single { it.id == caret.blockId }
+        assertEquals(4, caret.offset)
+        assertEquals(4, host.length)
+        assertEquals(chip.payload, assertIs<ChipNode>(host.content.last()).payload)
+        state.dispose()
+    }
+
+    @Test
+    fun serializedClipboardRestoresParagraphChipAndQuote() {
+        val first = NodeId("copy-paragraph")
+        val quote = NodeId("copy-quote")
+        val quoteText = NodeId("copy-quote-text")
+        val target = NodeId("paste-target")
+        val chip = ChipNode(NodeId("copy-chip"), "@Mila", mapOf("user" to "42"))
+        val document = RichTextDocument(DocumentId("clipboard-quote"), listOf(
+            ParagraphNode(first, listOf(TextNode("Hello "), chip)),
+            QuoteNode(quote, listOf(ParagraphNode(quoteText, listOf(TextNode("Quoted text"))))),
+            ParagraphNode(target, listOf(TextNode("target"))),
+        ))
+        val state = MethodeEditorState(EditorSession.create(document, selection = EditorSelection.Range(
+            DocumentPoint.Text(first, 0), DocumentPoint.Text(quoteText, 11))))
+        val copied = assertNotNull(state.copySelection())
+        assertNotNull(copied.internalJson)
+        state.setSelection(EditorSelection.Range(DocumentPoint.Text(target, 6), DocumentPoint.Text(target, 6)))
+        val result = state.paste(MethodeEditorClipboardContent(internalJson = copied.internalJson, plainText = copied.plainText))
+        assertIs<DispatchResult.Applied>(result)
+        val paragraphs = state.document.blocks.filterIsInstance<ParagraphNode>()
+        assertTrue(paragraphs.any { it.id == target && it.content.filterIsInstance<ChipNode>().any { node -> node.payload == chip.payload } })
+        assertEquals(2, state.document.blocks.filterIsInstance<QuoteNode>().size)
+        state.dispose()
+    }
+
+    @Test
+    fun clipboardCutCommitsOnlyForThePreparedSelection() {
+        val id = NodeId("p1")
+        val state = MethodeEditorState(EditorSession.create(document(id), selection = caret(id, 0)))
+        val selected = EditorSelection.Text(TextPosition(id, 0), TextPosition(id, 3))
+        state.setSelection(selected)
+        state.prepareClipboardCut()
+        assertEquals("one", text(state.document))
+        state.setSelection(caret(id, 1))
+        state.commitClipboardCut()
+        assertEquals("one", text(state.document))
+        state.setSelection(selected)
+        state.prepareClipboardCut()
+        state.commitClipboardCut()
+        assertEquals("", text(state.document))
+        state.dispose()
+    }
+
+    @Test
+    fun copiedChipUsesItsLabelInPlainText() {
+        val id = NodeId("chip-copy")
+        val document = RichTextDocument(DocumentId("chip-doc"), listOf(ParagraphNode(id,
+            listOf(TextNode("hi "), ChipNode(NodeId("chip"), "@Mila")))))
+        val state = MethodeEditorState(EditorSession.create(document, selection =
+            EditorSelection.Text(TextPosition(id, 0), TextPosition(id, 4))))
+        assertEquals("hi @Mila", assertNotNull(state.copySelection()).plainText)
+        state.dispose()
+    }
+
     @Test
     fun secondaryClickPreservesForwardAndBackwardDocumentRanges() {
         val first = NodeId("menu-first")

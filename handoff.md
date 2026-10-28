@@ -1,7 +1,5 @@
 # Handoff
 
-Проект находится в Phase 0 после Compose/KMP architecture reset.
+This is a historical handoff written for Phase 0 after the Compose/KMP architecture reset. It is not the current status.
 
-Начать с [текущего статуса](docs/implementation-status.md), завершить [Migration M0](docs/migration-plan.md), затем создавать только новые `methode-editor-*` modules по [Phase 1](docs/implementation-plan.md).
-
-Не развивать legacy modules, не добавлять compatibility layer и не удалять prototype до all-target v0.1 functional replacement.
+The original instruction was to start with the [status](docs/implementation-status.md), complete Migration M0 and then create only new `methode-editor-*` modules under Phase 1 of the [implementation plan](docs/implementation-plan.md). It prohibited extending legacy modules, adding a compatibility layer or deleting the prototype before an all-target v0.1 functional replacement. Consult the [migration plan](docs/migration-plan.md) for subsequent recorded cutover steps.

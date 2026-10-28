@@ -1,13 +1,13 @@
-# Форматы, версии и сохранность данных
+# Formats, versions and data preservation
 
-## 1. Представления
+## 1. Representations
 
-1. **Canonical JSON** — versioned portable snapshot.
-2. **Runtime editor snapshot** — selection, revision и history state; не storage format.
-3. **Compose view state** — buffers, focus, composition и layout; не сериализуется.
-4. **Collaboration state** — mergeable updates; не заменяет canonical export.
+1. **Canonical JSON**: a versioned portable snapshot.
+2. **Runtime editor snapshot**: selection, revision and history state; not a storage format.
+3. **Compose view state**: buffers, focus, composition and layout; not serialized.
+4. **Collaboration state**: mergeable updates; not a replacement for canonical export.
 
-Operation log и UI event stream также не являются форматом документа.
+The operation log and UI event stream are not document formats either.
 
 ## 2. Format adapter
 
@@ -20,105 +20,92 @@ interface DocumentFormatAdapter<Source> {
 }
 ```
 
-Capabilities фиксируют import/export, source maps, unknown preservation, incremental updates и доказанный round-trip level. Наличие метода само по себе не означает lossless.
+Capabilities specify import and export, source maps, unknown-data preservation, incremental updates and the demonstrated round-trip level. The existence of a method alone does not imply lossless conversion.
 
 ## 3. Conversion results
 
-Decode/encode result содержит value, `success/partial/failed`, diagnostics, losses, optional source map и preserved raw data. Каждая loss имеет code, severity, node/source location, reason и fallback.
+Decode and encode results contain a value, success/partial/failed status, diagnostics, losses, an optional source map and preserved raw data. Each loss has a code, severity, node or source location, reason and fallback.
 
-Default policy для unsupported user data — `error`. `flatten`, `fallback`, `preserve` или `drop` выбираются явно; silent drop запрещён.
+The default policy for unsupported user data is error. Flatten, fallback, preserve or drop must be selected explicitly; silent dropping is forbidden.
 
 ## 4. Canonical JSON v1
 
-Envelope содержит:
+The envelope contains:
 
 - `format: "methode-compose-editor"`;
 - `formatVersion`;
-- `schema` и `schemaVersion`;
+- `schema` and `schemaVersion`;
 - `documentId`;
 - canonical `root`;
 - schema-defined JSON-safe metadata.
 
-Parser проверяет envelope, применяет deterministic migrations и extension codecs, затем schema validation. JSON Schema и golden fixtures публикуются вместе с adapter.
+The parser checks the envelope, applies deterministic migrations and extension codecs, then validates the schema. JSON Schema and golden fixtures are published with the adapter.
 
-Для `0.1.0-preview` current version зафиксирована как `formatVersion: 1`:
-encoder пишет только v1, а decoder отклоняет неподдержанную версию.
+For `0.1.0-preview`, the current version is `formatVersion: 1`: the encoder writes only v1 and the decoder rejects unsupported versions.
 
 ## 5. Unknown nodes
 
-Валидный namespaced node без установленного extension декодируется как opaque `UnknownNode` с сохранённым raw JSON. Он:
+A valid namespaced node without an installed extension decodes as an opaque `UnknownNode` retaining its raw JSON. It:
 
-- доступен read-only/limited edit;
-- отображается safe placeholder;
-- копируется internal clipboard и повторно сериализуется без изменения raw payload;
-- не повреждается операциями родителя;
-- вызывает loss/error при экспорте в формат без preservation.
+- is read-only or supports limited editing;
+- renders as a safe placeholder;
+- can be copied through the internal clipboard and reserialized without changing the raw payload;
+- is not damaged by parent operations;
+- causes a loss or error when exported to a format that cannot preserve it.
 
-Malformed core node является invalid document, а не unknown extension.
+A malformed core node is an invalid document, not an unknown extension.
 
-Schema-declared `ExtensionTextNode` values use an explicit `editorRole: "text-block"`
-marker in canonical JSON. The envelope retains the extension type and id, editable
-inline `content`, string `attributes`, and split/merge policy names. Omitted
-split and merge policies default to `REJECT`, matching the core model. Decoding
-requires the caller's compiled schema to declare the extension block and its
-allowed children; unknown types are not silently promoted to editable blocks.
-Extension marks use their namespaced type and a nested string-valued `attributes`
-object. Attribute keys are emitted in sorted order for deterministic output. Plain-text projection
-includes an editable extension block's inline text and drops its formatting and
-attributes.
+Schema-declared `ExtensionTextNode` values use an explicit `editorRole: "text-block"` marker in canonical JSON. The envelope retains the extension type and ID, editable inline `content`, string `attributes`, and split and merge policy names. Omitted policies default to `REJECT`, matching the core model. Decoding requires the caller's compiled schema to declare the extension block and its allowed children; unknown types are not silently promoted to editable blocks.
+
+Extension marks use their namespaced type and a nested string-valued `attributes` object. Attribute keys are emitted in sorted order for deterministic output. Plain-text projection includes an editable extension block's inline text and drops its formatting and attributes.
 
 ## 6. Migrations
 
-Migration registry строит непрерывный путь к current version. Migration pure, deterministic, bounded, KMP-safe и имеет old→new fixture. Новая версия читает поддержанные старые versions и пишет только current version.
+A migration registry builds a continuous path to the current version. Migrations are pure, deterministic, bounded and KMP-safe, with an old-to-new fixture. A new version reads supported older versions and writes only the current version.
 
-Legacy JSON текущего прототипа не читается public runtime. Если существуют production documents, для них создаётся отдельный offline converter по [migration-plan.md](migration-plan.md).
+The public runtime does not read the prototype's legacy JSON. If production documents exist, a separate offline converter is created under the [migration plan](migration-plan.md).
 
-## 7. Built-in adapters и порядок поставки
+## 7. Built-in adapters and planned delivery order
 
 ### v0.1
 
-- `format-json`: canonical parse/serialize, migrations, unknown preservation;
-- `format-text`: plain-text import/export и atomic fallback contract;
-- internal clipboard fragment использует versioned canonical subset.
+- `format-json`: canonical parsing and serialization, migrations and unknown-data preservation.
+- `format-text`: plain-text import/export and atomic fallback contract.
+- The internal clipboard fragment uses a versioned canonical subset.
 
-Plain-text projection выполняется только явно: каждый block разделяется
-одним `LF` без trailing newline; headings получают `#` по level; bullet lists —
-`- `, ordered lists — `${start}. `; вложенный content получает два пробела
-отступа, marks не сериализуются. Quote использует `> ` для каждого блока,
-таблица — pipe-строки; символ `|` в содержимом ячейки экранируется как `\|`.
-Schema-declared editable extension blocks contribute their inline text to this
-projection; their attributes and custom marks are omitted.
+Plain-text projection is explicit: blocks are separated by one LF without a trailing newline; headings receive `#` according to level; bullet lists use `- `, ordered lists use `${start}. `; nested content is indented by two spaces; marks are not serialized. Quotes use `> ` for each block and tables use pipe-separated rows; a `|` inside cell content is escaped as `\\|`. Schema-declared editable extension blocks contribute inline text, but their attributes and custom marks are omitted.
 
-Полный Markdown parser/exporter не входит в этот контракт. Старый JSON quote с
-полем `content` намеренно отклоняется; миграция для него не добавляется.
+A full Markdown parser or exporter is outside this contract. Legacy JSON quotes with a `content` field are deliberately rejected; no migration is added for them.
 
 ### v0.2
 
-- AST-based Markdown с документированным compatible subset;
-- sanitized HTML import/export;
-- source ranges и explicit losses.
+- AST-based Markdown with a documented compatible subset.
+- Sanitized HTML import and export.
+- Source ranges and explicit losses.
 
-### Поздние этапы
+### Later stages
 
-- synchronized Markdown source только после bidirectional mapping fixtures;
-- DOCX как lossy adapter с granular capabilities;
-- PDF как render/import target, но не editable model.
+- Synchronized Markdown source only after bidirectional mapping fixtures.
+- DOCX as a lossy adapter with granular capabilities.
+- PDF as a render/import target, not an editable model.
+
+These are target contracts and do not assert that each adapter is implemented.
 
 ## 8. Clipboard pipeline
 
-Чтение:
+Read in order:
 
-1. internal Methode JSON fragment;
-2. installed rich format adapter;
-3. plain text;
-4. files/images через host policy.
+1. Internal Methode JSON fragment.
+2. Installed rich-format adapter.
+3. Plain text.
+4. Files or images through host policy.
 
-Запись v0.1 отдаёт internal fragment и plain-text fallback. Каждый вход проходит size/depth limits, parse, schema filter, normalize и transaction insertion. Platform MIME/flavor access реализуется Compose platform adapter.
+The v0.1 write path provides an internal fragment and plain-text fallback. Every input passes size and depth limits, parsing, schema filtering, normalization and transaction insertion. Platform MIME or flavor access is implemented by the Compose platform adapter.
 
 ## 9. Source maps
 
-Source map адресует node/field к format-specific range. Он нужен для diagnostics, source highlighting и будущего synchronized source, но не входит в v0.1 JSON/text scope.
+A source map addresses a node or field to a format-specific range. It supports diagnostics, source highlighting and future synchronized source, but is outside the v0.1 JSON and text scope.
 
 ## 10. Native model mode
 
-JSON AST, Markdown source, spreadsheet или canvas не маскируются под rich-text paragraphs. Отдельная model family получает собственные operations/selection/view. Общий workspace layer извлекается только после второй работающей family.
+Do not disguise JSON AST, Markdown source, spreadsheet or canvas data as rich-text paragraphs. A separate model family gets its own operations, selection and view. Extract a shared workspace layer only after a second working family exists.

@@ -1,96 +1,92 @@
-# План полного KMP/Compose rewrite
+# Full KMP/Compose rewrite plan
 
-## 1. Цель
+## 1. Goal
 
-Заменить текущий prototype новой Kotlin implementation архитектуры Methode Compose Editor: pure KMP core, Compose Multiplatform editor и first-class Android/iOS/Desktop/Web targets.
+Replace the prototype with a new Kotlin implementation of the Methode Compose Editor architecture: a pure KMP core, a Compose Multiplatform editor and first-class Android, iOS, Desktop and Web targets.
 
-Runtime/API compatibility со старыми modules, types и serialized JSON не сохраняется.
+Runtime and API compatibility with old modules, types and serialized JSON is not retained.
 
-## 2. Неизменяемые правила
+## 2. Fixed rules
 
-1. Legacy code сохраняется в Git tag/history и используется только как source of semantic fixtures.
-2. Новая implementation не копирует package names ради совместимости.
-3. Старый JSON не распознаётся автоматически public runtime.
-4. Deprecated facades, dual write и adapters между двумя runtime APIs не создаются.
-5. Cutover выполняется только после functional replacement v0.1.
-6. Все target families проходят одинаковые core contracts до publication.
-7. Production documents, если они существуют, конвертируются отдельным offline tool.
+1. Preserve legacy code in Git history and tags and use it only as a source of semantic fixtures.
+2. Do not copy package names for compatibility.
+3. Do not automatically recognize old JSON in the public runtime.
+4. Do not create deprecated facades, dual writes or adapters between the two runtime APIs.
+5. Cut over only after the functional v0.1 replacement.
+6. All target families pass the same core contracts before publication.
+7. Convert production documents, if any exist, with a separate offline tool.
 
-## 3. Что переносится как знание
+## 3. Knowledge to carry forward
 
-- separation model/editor/view/collaboration;
-- stable IDs и transaction-only changes;
-- schema versions, diagnostics и unknown preservation;
-- format capability/loss contracts;
-- existing editor/format tests как behavioral fixtures;
-- выявленные IME, selection и Compose recomposition failure cases.
+- Model, editor, view and collaboration separation.
+- Stable IDs and transaction-only changes.
+- Schema versions, diagnostics and unknown-data preservation.
+- Format capability and loss contracts.
+- Existing editor and format tests as behavioral fixtures.
+- Identified IME, selection and Compose recomposition failure cases.
 
-Существующие classes и implementation не считаются foundation новой версии.
+Existing classes and implementations are not the foundation of the new version.
 
-## 4. Судьба текущих modules
+## 4. Legacy modules
 
-| Legacy module | Решение | Новая граница |
+| Legacy module | Decision | New boundary |
 |---|---|---|
-| `token-core`, `token-compose` | удалить после v0.1 replacement | atomic inline feature в v0.2 |
-| `document-core` | fixtures only | `methode-editor-core` |
-| `document-compose` | не рефакторить | `methode-editor-compose` |
-| `document-json` | semantic fixtures | `methode-editor-format-json` |
-| `document-markdown` | parser corpus only | новый adapter v0.2 |
-| file/SQLite storage | удалить из editor SDK | host application responsibility |
-| collaboration modules | convergence ideas only | новая выбранная implementation v0.4 |
-| Android sample | удалить при cutover | multiplatform `samples/composeApp` |
+| `token-core`, `token-compose` | Remove after v0.1 replacement | Atomic inline feature in v0.2 |
+| `document-core` | Fixtures only | `methode-editor-core` |
+| `document-compose` | Do not refactor | `methode-editor-compose` |
+| `document-json` | Semantic fixtures | `methode-editor-format-json` |
+| `document-markdown` | Parser corpus only | New adapter in v0.2 |
+| File/SQLite storage | Remove from editor SDK | Host application responsibility |
+| Collaboration modules | Convergence ideas only | New selected implementation in v0.4 |
+| Android sample | Remove at cutover | Multiplatform `samples/composeApp` |
 
 ## 5. Data migration
 
-До implementation start фиксируется наличие production legacy documents. Если их нет, converter не создаётся.
+Determine whether production legacy documents exist before implementation. If none exist, do not create a converter.
 
-Если они есть:
+If they do exist:
 
-1. собрать corpus/checksums и backup;
-2. описать mapping legacy model → canonical v1;
-3. сделать отдельный CLI/offline converter;
-4. выдавать per-document converted/rejected/loss report;
-5. выполнить dry run и verify output;
-6. убрать converter из runtime artifacts.
+1. Collect a corpus, checksums and backups.
+2. Describe the mapping from the legacy model to canonical v1.
+3. Build a separate CLI/offline converter.
+4. Produce a per-document converted/rejected/loss report.
+5. Perform a dry run and verify the output.
+6. Keep the converter outside runtime artifacts.
 
 ## 6. Rewrite phases
 
 ### M0. Freeze and baseline
 
-Принять ADR-004/docs, получить green legacy report, сохранить fixtures/data decision и поставить `legacy-kmp-prototype-final`.
+Accept ADR-004 and the documentation, obtain a green legacy report, preserve fixtures and the data decision, and create the `legacy-kmp-prototype-final` tag.
 
 ### M1. Parallel clean modules
 
-Создать только modules Phase 1 нового implementation plan. Legacy modules остаются read-only reference; никаких dependencies из новых modules в legacy.
+Create only the Phase 1 modules in the new implementation plan. Legacy modules remain a read-only reference; new modules do not depend on them.
 
 ### M2. Functional replacement
 
-Завершить Phases 1–4: pure core, JSON/text, Compose renderer/editing и all-target v0.1 gates.
+Complete phases 1–4: pure core, JSON/text, Compose rendering and editing, and all-target v0.1 gates.
 
-### M3. Cutover — complete
+### M3. Cutover — recorded as complete
 
-Legacy modules и старый Android sample удалены из working tree и root graph.
-`settings.gradle.kts` содержит только новые KMP modules и multiplatform sample;
-legacy implementation сохранена в Git history/tag. Migration, semantic и
-regression fixtures перенесены verbatim в `legacy-fixtures/`.
+Legacy modules and the old Android sample were removed from the working tree and root graph. `settings.gradle.kts` includes only the new KMP modules and multiplatform sample; the legacy implementation remains in Git history and tags. Migration, semantic and regression fixtures were transferred verbatim to `legacy-fixtures/`.
 
-### M4. Cleanup — complete
+### M4. Cleanup — recorded as complete
 
-Fixture corpus сохранён, canonical JSON v1 зафиксирован golden contract tests,
-а release gates и performance budget baseline включены в root build. Остаются
-только credentialed remote publication и manual/device evidence, если они
-требуются конкретным release host.
+The fixture corpus was retained, canonical JSON v1 was fixed by golden contract tests, and release gates and performance baselines were added to the root build. Credentialed remote publication and manual/device evidence remain where required by the release host.
 
 ## 7. Rollback
 
-До M3 rollback — возврат к tag `legacy-kmp-prototype-final`. После M3 — отдельный revert/cut release. Compatibility layer не является rollback mechanism.
+Before M3, rollback means returning to `legacy-kmp-prototype-final`. After M3, use a separate revert or cut release. A compatibility layer is not a rollback mechanism.
 
 ## 8. Definition of rewritten
 
-- active source graph не содержит legacy modules/packages;
-- `methode-editor-core` не зависит от Compose;
-- v0.1 basic rich text опубликован для Android/iOS/Desktop/Web;
-- canonical JSON v1 и fixtures зафиксированы;
-- Compose performance/input gates пройдены;
-- active docs не предписывают TypeScript, React, ProseMirror или WebView;
-- production-data decision выполнено.
+- The active source graph contains no legacy modules or packages.
+- Core does not depend on Compose.
+- v0.1 basic rich text is published for Android, iOS, Desktop and Web.
+- Canonical JSON v1 and fixtures are fixed.
+- Compose performance and input gates pass.
+- Active documentation does not prescribe TypeScript, React, ProseMirror or WebView.
+- The production-data decision is complete.
+
+Recorded completion of M3 or M4 alone does not establish all of these conditions; consult the dated [status](implementation-status.md) and release evidence.

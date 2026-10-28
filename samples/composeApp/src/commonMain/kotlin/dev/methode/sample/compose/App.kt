@@ -1,6 +1,7 @@
 @file:OptIn(
     androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
     androidx.compose.material3.ExperimentalMaterial3Api::class,
+    dev.methode.editor.compose.ExperimentalMethodeRichTextApi::class,
 )
 
 package dev.methode.sample.compose
@@ -48,7 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -65,8 +66,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.methode.editor.compose.MethodeBasicTextField
@@ -75,6 +74,7 @@ import dev.methode.editor.compose.MethodeEditorClipboardContent
 import dev.methode.editor.compose.MethodeEditorState
 import dev.methode.editor.compose.MethodeTextField
 import dev.methode.editor.compose.rememberMethodeBasicTextFieldState
+import dev.methode.editor.compose.rememberMethodeClipboardAdapter
 import dev.methode.editor.compose.rememberMethodeTextFieldState
 import dev.methode.editor.core.BlockNode
 import dev.methode.editor.core.BuiltInTypes
@@ -118,6 +118,7 @@ import dev.methode.editor.format.text.PlainTextFormat
 private enum class SurfaceTab(val title: String) {
     DOCUMENT("MethodeTextField"),
     BASIC("MethodeBasicTextField"),
+    RICH("MethodeRichTextField"),
 }
 
 private enum class NewBlockType(val title: String) {
@@ -155,9 +156,9 @@ fun App() {
     var displayMode by remember { mutableStateOf(DisplayMode.EDITOR) }
     var generation by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf("Document opened") }
-    var clipboard by remember { mutableStateOf<MethodeEditorClipboardContent?>(null) }
-    val systemClipboard = LocalClipboardManager.current
-    val platformClipboard = remember(systemClipboard) { SampleClipboardAdapter(systemClipboard) { clipboard = it } }
+    val systemClipboard = rememberSampleSystemClipboard()
+    val richClipboard = rememberMethodeClipboardAdapter()
+    val platformClipboard = remember(systemClipboard, richClipboard) { SampleClipboardAdapter(systemClipboard, richClipboard) }
     val presetDocument = remember(generation) { sampleDocument() }
     val documentState = key(generation) {
         rememberMethodeTextFieldState(
@@ -174,9 +175,12 @@ fun App() {
     }
     val activeDocument = if (tab == SurfaceTab.DOCUMENT) documentState.editor.document else basicState.content
     val activeSnapshot = if (tab == SurfaceTab.DOCUMENT) documentState.editor.snapshot else basicState.snapshot
+    val richState = key(generation) {
+        dev.methode.editor.compose.rememberMethodeRichTextFieldState(initialContent = richTextSampleContent())
+    }
 
-    DisposableEffect(documentState.editor, platformClipboard) {
-        documentState.editor.setClipboardAdapter(platformClipboard)
+    DisposableEffect(documentState.editor, platformClipboard, richClipboard) {
+        documentState.editor.setClipboardAdapter(if (richClipboard != null) platformClipboard else null)
         onDispose {
             documentState.editor.setClipboardAdapter(null)
         }
@@ -184,8 +188,6 @@ fun App() {
 
     fun openPresets() {
         generation++
-        clipboard = null
-        platformClipboard.clear()
         status = "Preset content restored"
     }
 
@@ -206,26 +208,41 @@ fun App() {
     }
 
     fun copy() {
-        if (tab != SurfaceTab.DOCUMENT) {
-            status = "Basic surface uses the platform text-field clipboard"
-            return
-        }
-        documentState.editor.copySelection()?.let {
-            platformClipboard.write(it)
-            status = "Copied ${it.plainText.length} characters"
+        val copied = if (tab == SurfaceTab.DOCUMENT) documentState.editor.copySelection() else basicState.copySelection()
+        copied?.let {
+            if (richClipboard == null) {
+                writeSampleAsyncClipboard(it) { success ->
+                    status = if (success) "Copied ${it.plainText.length} characters" else "System clipboard unavailable"
+                }
+                return
+            }
+            status = if (runCatching { platformClipboard.write(it) }.isSuccess) "Copied ${it.plainText.length} characters"
+            else "System clipboard unavailable; use the editor's copy shortcut"
         } ?: run { status = "Select text before copying" }
     }
 
     fun paste() {
-        if (tab != SurfaceTab.DOCUMENT) {
-            status = "Basic surface uses the platform text-field clipboard"
+        if (richClipboard == null) {
+            val target = tab
+            val requestedGeneration = generation
+            val before = if (target == SurfaceTab.DOCUMENT) documentState.editor.snapshot else basicState.snapshot
+            readSampleAsyncClipboard { content ->
+                val current = if (target == SurfaceTab.DOCUMENT) documentState.editor.snapshot else basicState.snapshot
+                if (content == null) status = "System clipboard unavailable"
+                else if (tab != target || generation != requestedGeneration || current.revision != before.revision || current.selection != before.selection) {
+                    status = "Paste cancelled because the selection changed"
+                } else {
+                    val result = if (target == SurfaceTab.DOCUMENT) documentState.editor.paste(content) else basicState.paste(content)
+                    status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Pasted content" else "Paste rejected"
+                }
+            }
             return
         }
-        val content = platformClipboard.read() ?: clipboard
+        val content = runCatching { platformClipboard.read() }.getOrNull()
         if (content == null) status = "Copy something before pasting"
         else {
-            documentState.editor.paste(content)
-            status = "Pasted content"
+            val result = if (tab == SurfaceTab.DOCUMENT) documentState.editor.paste(content) else basicState.paste(content)
+            status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Pasted content" else "Paste rejected"
         }
     }
 
@@ -306,31 +323,33 @@ fun App() {
                     TopAppBar(
                         title = { Text("Methode Editor sample") },
                         actions = {
-                            DisplayModeMenu(displayMode) { displayMode = it }
-                            ToolbarIconButton(
-                                Icons.AutoMirrored.Filled.Undo,
-                                "Undo",
-                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.canUndo else basicState.canUndo,
-                            ) {
-                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.undo() else basicState.undo()
-                                status = "Undo"
-                            }
-                            ToolbarIconButton(
-                                Icons.AutoMirrored.Filled.Redo,
-                                "Redo",
-                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.canRedo else basicState.canRedo,
-                            ) {
-                                if (tab == SurfaceTab.DOCUMENT) documentState.editor.redo() else basicState.redo()
-                                status = "Redo"
+                            if (tab != SurfaceTab.RICH) {
+                                DisplayModeMenu(displayMode) { displayMode = it }
+                                ToolbarIconButton(
+                                    Icons.AutoMirrored.Filled.Undo,
+                                    "Undo",
+                                    if (tab == SurfaceTab.DOCUMENT) documentState.editor.canUndo else basicState.canUndo,
+                                ) {
+                                    if (tab == SurfaceTab.DOCUMENT) documentState.editor.undo() else basicState.undo()
+                                    status = "Undo"
+                                }
+                                ToolbarIconButton(
+                                    Icons.AutoMirrored.Filled.Redo,
+                                    "Redo",
+                                    if (tab == SurfaceTab.DOCUMENT) documentState.editor.canRedo else basicState.canRedo,
+                                ) {
+                                    if (tab == SurfaceTab.DOCUMENT) documentState.editor.redo() else basicState.redo()
+                                    status = "Redo"
+                                }
                             }
                         },
                     )
-                    TabRow(selectedTabIndex = tab.ordinal) {
+                    PrimaryTabRow(selectedTabIndex = tab.ordinal) {
                         SurfaceTab.entries.forEach { item ->
                             Tab(selected = item == tab, onClick = { tab = item }, text = { Text(item.title) })
                         }
                     }
-                    if (displayMode == DisplayMode.EDITOR) {
+                    if (displayMode == DisplayMode.EDITOR && tab != SurfaceTab.RICH) {
                         EditorToolbar(
                             activeMarks = activeSnapshot.activeMarks,
                             onToggleMark = { mark ->
@@ -361,37 +380,41 @@ fun App() {
                     .consumeWindowInsets(paddingValues).imePadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (displayMode == DisplayMode.EDITOR) {
-                    Text(
-                        if (tab == SurfaceTab.DOCUMENT)
-                            "Document surface: Enter splits the current block like Notion; Backspace joins compatible blocks."
-                        else
-                            "Basic surface: one compact editing surface with marks, chips and lists; no independent document blocks.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                Text(status, color = MaterialTheme.colorScheme.primary)
-                when (displayMode) {
-                    DisplayMode.EDITOR -> if (tab == SurfaceTab.DOCUMENT) {
-                        MethodeTextField(
-                            documentState,
-                            Modifier.fillMaxWidth().weight(1f),
-                            quoteBackgroundColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            blockMenu = { block, dismiss ->
-                                BlockContextMenu(documentState.editor, block, dismiss) { status = it }
-                            },
-                            onBlockMove = { result ->
-                                status = when (result) {
-                                    is dev.methode.editor.core.DispatchResult.Applied -> "Block moved"
-                                    is dev.methode.editor.core.DispatchResult.Rejected -> result.reason.message
-                                }
-                            },
+                if (tab == SurfaceTab.RICH) {
+                    RichTextFieldDemo(richState, Modifier.fillMaxWidth().weight(1f))
+                } else {
+                    if (displayMode == DisplayMode.EDITOR) {
+                        Text(
+                            if (tab == SurfaceTab.DOCUMENT)
+                                "Document surface: Enter splits the current block like Notion; Backspace joins compatible blocks."
+                            else
+                                "Basic surface: one compact editing surface with marks, chips and lists; no independent document blocks.",
+                            style = MaterialTheme.typography.bodyMedium,
                         )
-                    } else {
-                        MethodeBasicTextField(basicState, Modifier.fillMaxWidth().weight(1f))
                     }
-                    DisplayMode.JSON -> PreviewText(CanonicalJsonFormat.encode(activeDocument))
-                    DisplayMode.TEXT -> PreviewText(PlainTextFormat.encode(activeDocument))
+                    Text(status, color = MaterialTheme.colorScheme.primary)
+                    when (displayMode) {
+                        DisplayMode.EDITOR -> if (tab == SurfaceTab.DOCUMENT) {
+                            MethodeTextField(
+                                documentState,
+                                Modifier.fillMaxWidth().weight(1f),
+                                quoteBackgroundColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                blockMenu = { block, dismiss ->
+                                    BlockContextMenu(documentState.editor, block, dismiss) { status = it }
+                                },
+                                onBlockMove = { result ->
+                                    status = when (result) {
+                                        is dev.methode.editor.core.DispatchResult.Applied -> "Block moved"
+                                        is dev.methode.editor.core.DispatchResult.Rejected -> result.reason.message
+                                    }
+                                },
+                            )
+                        } else {
+                            MethodeBasicTextField(basicState, Modifier.fillMaxWidth().weight(1f))
+                        }
+                        DisplayMode.JSON -> PreviewText(CanonicalJsonFormat.encode(activeDocument))
+                        DisplayMode.TEXT -> PreviewText(PlainTextFormat.encode(activeDocument))
+                    }
                 }
             }
         }
@@ -675,21 +698,17 @@ private fun newBlock(type: NewBlockType, revision: Long): BlockNode {
 }
 
 private class SampleClipboardAdapter(
-    private val systemClipboard: androidx.compose.ui.platform.ClipboardManager,
-    private val onWrite: (MethodeEditorClipboardContent) -> Unit,
+    private val systemClipboard: SampleSystemClipboard,
+    private val richClipboard: MethodeEditorClipboardAdapter?,
 ) : MethodeEditorClipboardAdapter {
-    private var value: MethodeEditorClipboardContent? = null
     override fun write(content: MethodeEditorClipboardContent) {
-        value = content
-        systemClipboard.setText(AnnotatedString(content.plainText))
-        onWrite(content)
+        if (richClipboard != null) richClipboard.write(content) else systemClipboard.writeText(content.plainText)
     }
     override fun read(): MethodeEditorClipboardContent? {
-        val plainText = systemClipboard.getText()?.text ?: return null
-        return value?.takeIf { it.plainText == plainText }
-            ?: MethodeEditorClipboardContent(plainText = plainText)
+        if (richClipboard != null) return richClipboard.read()
+        val plainText = systemClipboard.readText() ?: return null
+        return MethodeEditorClipboardContent(plainText = plainText)
     }
-    fun clear() { value = null }
 }
 
 private fun initialSelection(document: RichTextDocument): EditorSelection {

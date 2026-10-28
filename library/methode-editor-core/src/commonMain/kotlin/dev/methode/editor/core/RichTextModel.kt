@@ -1,87 +1,146 @@
 package dev.methode.editor.core
 
-/** A namespaced, portable type identifier. */
+/**
+ * A namespaced, portable type identifier.
+ * @property value Underlying identifier string.
+ */
 public data class TypeId(public val value: String) {
     override fun toString(): String = value
 }
 
 /** A schema identity and its major version. */
 public data class SchemaRef(
+    /** Stable identifier of this value. */
     public val id: TypeId,
+    /** Schema version. */
     public val version: Int,
 ) {
+    /** Creates a schema reference from a namespaced string ID. */
     public constructor(id: String, version: Int) : this(TypeId(id), version)
 }
 
 /** The schema used by the first rich-text model. */
 public typealias SchemaId = TypeId
 
+/** Namespaced identifiers for the built-in document nodes and marks. */
 public object BuiltInTypes {
+    /** Type identifier for the built-in document root. */
     public val document: TypeId = TypeId("core:doc")
+    /** Type identifier for the built-in paragraph block. */
     public val paragraph: TypeId = TypeId("core:paragraph")
+    /** Type identifier for the built-in heading block. */
     public val heading: TypeId = TypeId("core:heading")
+    /** Type identifier for the built-in bullet list. */
     public val bulletList: TypeId = TypeId("core:bullet-list")
+    /** Type identifier for the built-in ordered list. */
     public val orderedList: TypeId = TypeId("core:ordered-list")
+    /** Type identifier for the built-in list item. */
     public val listItem: TypeId = TypeId("core:list-item")
+    /** Type identifier for the built-in code block. */
     public val codeBlock: TypeId = TypeId("core:code-block")
+    /** Type identifier for the built-in todo block. */
     public val todo: TypeId = TypeId("core:todo")
+    /** Type identifier for the built-in toggle block. */
     public val toggle: TypeId = TypeId("core:toggle")
+    /** Type identifier for the built-in quote block. */
     public val quote: TypeId = TypeId("core:quote")
+    /** Type identifier for the built-in table block. */
     public val table: TypeId = TypeId("core:table")
+    /** Type identifier for the built-in table row. */
     public val tableRow: TypeId = TypeId("core:table-row")
+    /** Type identifier for the built-in table cell. */
     public val tableCell: TypeId = TypeId("core:table-cell")
+    /** Type identifier for the built-in divider block. */
     public val divider: TypeId = TypeId("core:divider")
+    /** Type identifier for the built-in text leaf. */
     public val text: TypeId = TypeId("core:text")
+    /** Type identifier for the built-in inline chip. */
     public val chip: TypeId = TypeId("core:chip")
 
+    /** Type identifier for the built-in bold mark. */
     public val bold: TypeId = TypeId("core:bold")
+    /** Type identifier for the built-in italic mark. */
     public val italic: TypeId = TypeId("core:italic")
+    /** Type identifier for the built-in inline-code mark. */
     public val inlineCode: TypeId = TypeId("core:inline-code")
+    /** Type identifier for the built-in link mark. */
     public val link: TypeId = TypeId("core:link")
 }
 
 // Short names make the schema DSL readable without hiding the actual IDs.
+/** Type identifier for the built-in document root. */
 public val document: TypeId get() = BuiltInTypes.document
+/** Type identifier for the built-in paragraph block. */
 public val paragraph: TypeId get() = BuiltInTypes.paragraph
+/** Type identifier for the built-in heading block. */
 public val heading: TypeId get() = BuiltInTypes.heading
+/** Type identifier for the built-in bullet list. */
 public val bulletList: TypeId get() = BuiltInTypes.bulletList
+/** Type identifier for the built-in ordered list. */
 public val orderedList: TypeId get() = BuiltInTypes.orderedList
+/** Type identifier for the built-in list item. */
 public val listItem: TypeId get() = BuiltInTypes.listItem
+/** Type identifier for the built-in code block. */
 public val codeBlock: TypeId get() = BuiltInTypes.codeBlock
+/** Type identifier for the built-in todo block. */
 public val todo: TypeId get() = BuiltInTypes.todo
+/** Type identifier for the built-in toggle block. */
 public val toggle: TypeId get() = BuiltInTypes.toggle
+/** Type identifier for the built-in quote block. */
 public val quote: TypeId get() = BuiltInTypes.quote
+/** Type identifier for the built-in table block. */
 public val table: TypeId get() = BuiltInTypes.table
+/** Type identifier for the built-in table row. */
 public val tableRow: TypeId get() = BuiltInTypes.tableRow
+/** Type identifier for the built-in table cell. */
 public val tableCell: TypeId get() = BuiltInTypes.tableCell
+/** Type identifier for the built-in divider block. */
 public val divider: TypeId get() = BuiltInTypes.divider
+/** Type identifier for the built-in text leaf. */
 public val text: TypeId get() = BuiltInTypes.text
+/** Type identifier for the built-in inline chip. */
 public val chip: TypeId get() = BuiltInTypes.chip
+/** Type identifier for the built-in bold mark. */
 public val bold: TypeId get() = BuiltInTypes.bold
+/** Type identifier for the built-in italic mark. */
 public val italic: TypeId get() = BuiltInTypes.italic
+/** Type identifier for the built-in inline-code mark. */
 public val inlineCode: TypeId get() = BuiltInTypes.inlineCode
+/** Type identifier for the built-in link mark. */
 public val link: TypeId get() = BuiltInTypes.link
 
+/** The structural role of a node in a document schema. */
 public enum class NodeKind {
+    /** Document root. */
     DOCUMENT,
+    /** Block-level node. */
     BLOCK,
+    /** Inline content node. */
     INLINE,
 }
 
+/** A node identified by its schema type within the document tree. */
 public sealed interface RichTextNode {
+    /** Namespaced schema type identifier. */
     public val type: TypeId
 }
 
+/** A node with a stable identifier within its document. */
 public interface IdentifiedNode : RichTextNode {
+    /** Stable identifier of this value. */
     public val id: NodeId
 }
 
+/** A document block with a stable node identifier. */
 public interface BlockNode : IdentifiedNode
 
 /** An opaque extension node whose original JSON envelope must be preserved. */
 public interface OpaqueNode : IdentifiedNode {
+    /** Original serialized extension payload. */
     public val rawJson: String
+    /** Structural node kind. */
     public val kind: NodeKind
+    /** Whether the stored raw payload has the shape of a JSON object. */
     public val rawEnvelopeIsObject: Boolean
         get() = rawJson.trim().let { it.length >= 2 && it.first() == '{' && it.last() == '}' }
 }
@@ -89,46 +148,61 @@ public interface OpaqueNode : IdentifiedNode {
 /** A block whose visible content is made from other blocks. */
 public interface WrapperNode : BlockNode
 
+/** Content that can occur within an inline text host. */
 public interface InlineNode : RichTextNode
 
+/** Root node containing the document's top-level content. */
 public data class DocumentNode(
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
 ) : RichTextNode {
     override val type: TypeId get() = BuiltInTypes.document
 }
 
+/** An identified text block containing inline nodes. */
 public data class ParagraphNode(
     override val id: NodeId,
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.paragraph
 }
 
+/** An identified text block with a heading level and inline content. */
 public data class HeadingNode(
     override val id: NodeId,
+    /** Heading level. */
     public val level: Int,
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.heading
 }
 
+/** A list of items rendered with bullet markers. */
 public data class BulletListNode(
     override val id: NodeId,
+    /** List items in document order. */
     public val items: List<ListItemNode> = emptyList(),
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.bulletList
 }
 
+/** A numbered list of items with a configurable starting number. */
 public data class OrderedListNode(
     override val id: NodeId,
+    /** List items in document order. */
     public val items: List<ListItemNode> = emptyList(),
+    /** Starting number for the ordered list. */
     public val start: Int = 1,
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.orderedList
 }
 
+/** An identified list item containing block content. */
 public data class ListItemNode(
     override val id: NodeId,
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.listItem
@@ -137,7 +211,9 @@ public data class ListItemNode(
 /** A multiline, mark-free editable code block. */
 public data class CodeBlockNode(
     override val id: NodeId,
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
+    /** Optional language identifier for the code block. */
     public val language: String? = null,
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.codeBlock
@@ -146,7 +222,9 @@ public data class CodeBlockNode(
 /** A native checkbox block with editable inline content. */
 public data class TodoNode(
     override val id: NodeId,
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
+    /** Whether the todo is checked. */
     public val checked: Boolean = false,
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.todo
@@ -155,8 +233,11 @@ public data class TodoNode(
 /** A collapsible block with an editable header and nested child blocks. */
 public data class ToggleNode(
     override val id: NodeId,
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
+    /** Child blocks in document order. */
     public val children: List<RichTextNode> = emptyList(),
+    /** Whether the toggle is expanded. */
     public val expanded: Boolean = true,
 ) : BlockNode {
     override val type: TypeId get() = BuiltInTypes.toggle
@@ -165,6 +246,7 @@ public data class ToggleNode(
 /** A quote wrapper containing one or more base blocks. */
 public data class QuoteNode(
     override val id: NodeId,
+    /** Child blocks in document order. */
     public val children: List<BlockNode> = emptyList(),
 ) : WrapperNode {
     override val type: TypeId get() = BuiltInTypes.quote
@@ -172,6 +254,7 @@ public data class QuoteNode(
 
 /** A row in a [TableNode]. Rows and cells are structural, not document blocks. */
 public data class TableRow(
+    /** Cells in this row, in column order. */
     public val cells: List<TableCell> = emptyList(),
 ) : RichTextNode {
     override val type: TypeId get() = BuiltInTypes.tableRow
@@ -179,6 +262,7 @@ public data class TableRow(
 
 /** A table cell containing one or more base blocks. */
 public data class TableCell(
+    /** Child blocks in document order. */
     public val blocks: List<BlockNode> = emptyList(),
 ) : RichTextNode {
     override val type: TypeId get() = BuiltInTypes.tableCell
@@ -187,6 +271,7 @@ public data class TableCell(
 /** A non-empty rectangular wrapper made from rows and cells. */
 public data class TableNode(
     override val id: NodeId,
+    /** Table rows in document order. */
     public val rows: List<TableRow> = emptyList(),
 ) : WrapperNode {
     override val type: TypeId get() = BuiltInTypes.table
@@ -199,31 +284,55 @@ public data class DividerNode(
     override val type: TypeId get() = BuiltInTypes.divider
 }
 
+/** A text leaf with its inline formatting marks. */
 public data class TextNode(
+    /** Text stored by this leaf. */
     public val text: String,
+    /** Marks applied to this text or declared by this schema. */
     public val marks: List<Mark> = emptyList(),
 ) : InlineNode {
     override val type: TypeId get() = BuiltInTypes.text
 }
 
-public enum class ExtensionSplitPolicy { SAME_TYPE, PARAGRAPH, REJECT }
-public enum class ExtensionMergePolicy { SAME_TYPE, REJECT }
+/** Defines the result of splitting an editable extension block. */
+public enum class ExtensionSplitPolicy {
+    /** Create another block of the same extension type. */
+    SAME_TYPE,
+    /** Create a paragraph for the split-off content. */
+    PARAGRAPH,
+    /** Reject the split. */
+    REJECT,
+}
+/** Defines whether an editable extension block can be merged. */
+public enum class ExtensionMergePolicy {
+    /** Allow a merge with a compatible block of the same type. */
+    SAME_TYPE,
+    /** Reject the merge. */
+    REJECT,
+}
 
 /** A declared extension block whose inline content remains editable by core. */
 public data class ExtensionTextNode(
     override val id: NodeId,
     override val type: TypeId,
+    /** Child content in document order. */
     public val content: List<RichTextNode> = emptyList(),
+    /** String attributes supplied by the extension. */
     public val attributes: Map<String, String> = emptyMap(),
+    /** Policy used when splitting this extension block. */
     public val splitPolicy: ExtensionSplitPolicy = ExtensionSplitPolicy.REJECT,
+    /** Policy used when merging this extension block. */
     public val mergePolicy: ExtensionMergePolicy = ExtensionMergePolicy.REJECT,
 ) : BlockNode
 
 /** An atomic inline entity. Its logical text length is one UTF-16 position. */
 public data class ChipNode(
     override val id: NodeId,
+    /** Human-readable label for the inline entity. */
     public val label: String,
+    /** Application-defined string payload. */
     public val payload: Map<String, String> = emptyMap(),
+    /** Application-defined entity type represented by this chip. */
     public val chipType: TypeId = BuiltInTypes.chip,
 ) : InlineNode, IdentifiedNode {
     /** The schema node stays core:chip; [chipType] identifies the host entity kind. */
@@ -232,9 +341,13 @@ public data class ChipNode(
 
 /** Host-provided metadata used when inserting atomic chips. */
 public data class ChipDefinition(
+    /** Namespaced schema type identifier. */
     public val type: TypeId,
+    /** Stable identifier of this value. */
     public val id: String,
+    /** Human-readable label for the inline entity. */
     public val label: String,
+    /** Application-defined string payload. */
     public val payload: Map<String, String> = emptyMap(),
 )
 
@@ -259,24 +372,32 @@ public data class UnknownBlockNode(
     override val kind: NodeKind get() = NodeKind.BLOCK
 }
 
+/** Inline formatting or semantics identified by a schema type. */
 public sealed interface Mark {
+    /** Namespaced schema type identifier. */
     public val type: TypeId
 }
 
+/** Built-in bold formatting mark. */
 public data object Bold : Mark {
     override val type: TypeId get() = BuiltInTypes.bold
 }
 
+/** Built-in italic formatting mark. */
 public data object Italic : Mark {
     override val type: TypeId get() = BuiltInTypes.italic
 }
 
+/** Built-in inline code formatting mark. */
 public data object InlineCode : Mark {
     override val type: TypeId get() = BuiltInTypes.inlineCode
 }
 
+/** A link mark with a destination and optional title. */
 public data class Link(
+    /** Link destination. */
     public val href: String,
+    /** Optional link title. */
     public val title: String? = null,
 ) : Mark {
     override val type: TypeId get() = BuiltInTypes.link
@@ -285,24 +406,33 @@ public data class Link(
 /** An extension mark can be preserved by a format adapter without core knowing its fields. */
 public data class ExtensionMark(
     override val type: TypeId,
+    /** String attributes supplied by the extension. */
     public val attributes: Map<String, String> = emptyMap(),
 ) : Mark
 
+/** Canonical document value consisting of an ID, schema reference and root node. */
 public data class RichTextDocument(
+    /** Stable identifier of this value. */
     public val id: DocumentId,
+    /** Schema identity and version for this document. */
     public val schema: SchemaRef = RichTextSchemas.richText.ref,
+    /** Root node of the canonical document. */
     public val root: DocumentNode = DocumentNode(),
 ) {
+    /** Creates a document with the supplied top-level blocks and default schema. */
     public constructor(id: DocumentId, blocks: List<BlockNode>) : this(
         id = id,
         root = DocumentNode(blocks),
     )
 
+    /** Child blocks in document order. */
     public val blocks: List<BlockNode>
         get() = root.content.filterIsInstance<BlockNode>()
 }
 
+/** Built-in rich-text schema and its compiled form. */
 public object RichTextSchemas {
+    /** Built-in rich-text schema definition. */
     public val richText: RichTextSchema = RichTextSchema(
         ref = SchemaRef("methode:rich-text", 2),
         nodes = listOf(
@@ -345,50 +475,70 @@ public object RichTextSchemas {
         ),
     )
 
+    /** Compiled form of the built-in rich-text schema. */
     public val compiled: CompiledSchema by lazy {
         SchemaCompiler.compile(richText).getOrThrow()
     }
 }
 
+/** Schema definition of a node type, its structural kind and allowed children. */
 public data class NodeDefinition(
+    /** Namespaced schema type identifier. */
     public val type: TypeId,
+    /** Structural node kind. */
     public val kind: NodeKind,
     /** Null means that this node does not impose a child-type restriction. */
     public val allowedChildren: Set<TypeId>? = null,
 )
 
+/**
+ * Schema definition of an inline mark type.
+ * @property type Namespaced mark type.
+ */
 public data class MarkDefinition(public val type: TypeId)
 
+/** Declarative schema identifying the root, node types and mark types. */
 public data class RichTextSchema(
+    /** Identity and version of the schema. */
     public val ref: SchemaRef,
+    /** Node definitions in this schema. */
     public val nodes: List<NodeDefinition>,
+    /** Marks applied to this text or declared by this schema. */
     public val marks: List<MarkDefinition>,
+    /** Type identifier required for the root node. */
     public val rootType: TypeId = BuiltInTypes.document,
 )
 
+/** Compiles the schema and returns either a compiled schema or diagnostics. */
 public fun RichTextSchema.compile(): SchemaCompilationResult = SchemaCompiler.compile(this)
 
+/** Builder for node and mark definitions in a rich-text schema. */
 public class SchemaBuilder internal constructor(private val ref: SchemaRef) {
     private val nodeDefinitions = mutableListOf<NodeDefinition>()
     private val markDefinitions = mutableListOf<MarkDefinition>()
 
+    /** Adds node definitions or built-in node types to this schema. */
     public fun nodes(vararg definitions: NodeDefinition) {
         nodeDefinitions += definitions
     }
 
+    /** Adds node definitions or built-in node types to this schema. */
     public fun nodes(vararg types: TypeId) {
         types.map { builtInNodeDefinition(it) ?: NodeDefinition(it, NodeKind.BLOCK) }
             .forEach(nodeDefinitions::add)
     }
 
+    /** Adds a node definition to this schema. */
     public fun node(definition: NodeDefinition) {
         nodeDefinitions += definition
     }
 
+    /** Adds mark definitions or mark type IDs to this schema. */
     public fun marks(vararg definitions: MarkDefinition) {
         markDefinitions += definitions
     }
 
+    /** Adds mark definitions or mark type IDs to this schema. */
     public fun marks(vararg types: TypeId) {
         types.forEach { markDefinitions += MarkDefinition(it) }
     }
@@ -396,12 +546,14 @@ public class SchemaBuilder internal constructor(private val ref: SchemaRef) {
     internal fun build(): RichTextSchema = RichTextSchema(ref, nodeDefinitions.toList(), markDefinitions.toList())
 }
 
+/** Builds a rich-text schema using the supplied configuration. */
 public fun richTextSchema(
     id: SchemaId = SchemaId("methode:rich-text"),
     version: Int = 1,
     configure: SchemaBuilder.() -> Unit,
 ): RichTextSchema = SchemaBuilder(SchemaRef(id, version)).apply(configure).build()
 
+/** Builds a rich-text schema using the supplied configuration. */
 public fun richTextSchema(ref: SchemaRef, configure: SchemaBuilder.() -> Unit): RichTextSchema =
     SchemaBuilder(ref).apply(configure).build()
 
@@ -449,64 +601,126 @@ private val tableCellBlockTypes: Set<TypeId> = setOf(
     BuiltInTypes.todo,
 )
 
-public enum class DiagnosticSeverity { INFO, WARNING, ERROR }
+/** Severity of a schema, document or editor diagnostic. */
+public enum class DiagnosticSeverity {
+    /** Informational diagnostic. */
+    INFO,
+    /** Non-fatal diagnostic. */
+    WARNING,
+    /** Error that makes validation unsuccessful. */
+    ERROR,
+}
 
+/** Machine-readable category of a diagnostic. */
 public enum class DiagnosticCode {
+    /** Input is not valid JSON. */
     MALFORMED_JSON,
+    /** Format identifier is unsupported or invalid. */
     INVALID_FORMAT,
+    /** A required field is missing. */
     MISSING_FIELD,
+    /** A field value has an invalid shape or value. */
     INVALID_FIELD,
+    /** A namespaced type ID is invalid. */
     INVALID_TYPE_ID,
+    /** A schema reference is invalid. */
     INVALID_SCHEMA_REF,
+    /** A format or schema version is invalid or unsupported. */
     INVALID_VERSION,
+    /** A type ID is declared more than once. */
     DUPLICATE_TYPE_ID,
+    /** A schema references an undeclared type. */
     UNKNOWN_TYPE_REFERENCE,
+    /** The required root node or definition is missing. */
     MISSING_ROOT,
+    /** The root has an unexpected type. */
     INVALID_ROOT_TYPE,
+    /** The document does not match the expected schema. */
     SCHEMA_MISMATCH,
+    /** A node type is not declared by the schema. */
     UNKNOWN_NODE_TYPE,
+    /** A node has an incompatible structural kind. */
     INVALID_NODE_KIND,
+    /** A child node is not permitted in its parent. */
     INVALID_CHILD,
+    /** The document ID is blank. */
     EMPTY_DOCUMENT_ID,
+    /** A node ID is used more than once. */
     DUPLICATE_NODE_ID,
+    /** A node ID is blank. */
     EMPTY_NODE_ID,
+    /** A heading level is outside its supported range. */
     INVALID_HEADING_LEVEL,
+    /** An ordered list has an invalid starting number. */
     INVALID_LIST_START,
+    /** A mark is not supported by the schema. */
     UNSUPPORTED_MARK,
+    /** A mark appears more than once where duplicates are disallowed. */
     DUPLICATE_MARK,
+    /** A link has an invalid destination or fields. */
     INVALID_LINK,
+    /** A text position is invalid or splits a surrogate pair. */
     INVALID_TEXT_BOUNDARY,
+    /** Selection mapping used a fallback position. */
     SELECTION_FALLBACK,
+    /** A configured character limit was exceeded. */
     MAX_CHARACTERS,
+    /** A configured nesting-depth limit was exceeded. */
     MAX_DEPTH,
+    /** An extension is not recognized by the current schema. */
     UNKNOWN_EXTENSION,
+    /** An opaque extension has an invalid raw envelope. */
     MALFORMED_UNKNOWN_EXTENSION,
+    /** A policy or editor state rejected the requested action. */
     POLICY_REJECTED,
 }
 
+/** Structured diagnostic with a code, message and optional location. */
 public data class Diagnostic(
+    /** Machine-readable diagnostic category. */
     public val code: DiagnosticCode,
+    /** Human-readable diagnostic message. */
     public val message: String,
+    /** Document or schema path associated with the diagnostic. */
     public val path: String = "",
+    /** Severity of this diagnostic. */
     public val severity: DiagnosticSeverity = DiagnosticSeverity.ERROR,
+    /** Affected node ID, when known. */
     public val nodeId: NodeId? = null,
+    /** Namespaced schema type identifier. */
     public val type: TypeId? = null,
 )
 
+/** Result of compiling a schema definition. */
 public sealed interface SchemaCompilationResult {
+    /**
+     * A successfully compiled schema.
+     * @property schema Compiled schema.
+     */
     public data class Success(public val schema: CompiledSchema) : SchemaCompilationResult
+    /**
+     * Schema compilation diagnostics for an invalid configuration.
+     * @property diagnostics Diagnostics explaining the result.
+     */
     public data class Failure(public val diagnostics: List<Diagnostic>) : SchemaCompilationResult
 }
 
+/** Compiled schema with node and mark definitions indexed by type. */
 public data class CompiledSchema(
+    /** Declarative schema from which this value was compiled. */
     public val source: RichTextSchema,
+    /** Node definitions in this schema. */
     public val nodes: Map<TypeId, NodeDefinition>,
+    /** Marks applied to this text or declared by this schema. */
     public val marks: Map<TypeId, MarkDefinition>,
 ) {
+    /** Identity and version of the schema. */
     public val ref: SchemaRef get() = source.ref
 }
 
+/** Compiles and validates declarative schema definitions. */
 public object SchemaCompiler {
+    /** Compiles the schema and returns either a compiled schema or diagnostics. */
     public fun compile(schema: RichTextSchema): SchemaCompilationResult {
         val diagnostics = mutableListOf<Diagnostic>()
         validateSchemaId(schema.ref, diagnostics)
@@ -570,9 +784,11 @@ public object SchemaCompiler {
         }
     }
 
+    /** Compiles the schema or throws if its definition is invalid. */
     public fun compileOrThrow(schema: RichTextSchema): CompiledSchema = compile(schema).getOrThrow()
 }
 
+/** Returns the compiled schema or throws for a compilation failure. */
 public fun SchemaCompilationResult.getOrThrow(): CompiledSchema = when (this) {
     is SchemaCompilationResult.Success -> schema
     is SchemaCompilationResult.Failure -> error(diagnostics.joinToString { it.message })
@@ -593,39 +809,66 @@ private fun validateTypeId(type: TypeId, path: String, diagnostics: MutableList<
 
 private val NAMESPACED_ID = Regex("^[a-z][a-z0-9_.-]*:[a-z][a-z0-9_.-]*$")
 
+/** Limits and unknown-extension policy used when validating a document. */
 public data class DocumentConstraints(
+    /** Maximum permitted document character count. */
     public val maxCharacters: Int = 100_000,
+    /** Maximum permitted nesting depth. */
     public val maxDepth: Int = 64,
+    /** Whether unknown extension nodes may be preserved. */
     public val allowUnknownExtensions: Boolean = true,
 )
 
+/** Compatibility name for document validation constraints. */
 public typealias EditorConstraints = DocumentConstraints
 
-public enum class PolicyAction { READ, PRESERVE_UNKNOWN }
+/** Operation for which document policy can grant or deny access. */
+public enum class PolicyAction {
+    /** Read document content. */
+    READ,
+    /** Preserve an unknown extension node. */
+    PRESERVE_UNKNOWN,
+}
 
+/** A policy action and the affected node type. */
 public data class PolicyRequest(
+    /** Action being evaluated by the policy. */
     public val action: PolicyAction,
+    /** Namespaced schema type identifier. */
     public val type: TypeId,
 )
 
+/** Whether an action is allowed and an optional diagnostic. */
 public data class PolicyDecision(
+    /** Whether the requested action is permitted. */
     public val allowed: Boolean,
+    /** Optional explanation of the policy decision. */
     public val diagnostic: Diagnostic? = null,
 )
 
+/** Evaluates access to document data during validation and format operations. */
 public fun interface DocumentPolicy {
+    /** Evaluates whether the requested action is allowed. */
     public fun evaluate(request: PolicyRequest): PolicyDecision
 }
 
+/** Document policy that permits all policy requests. */
 public object AllowAllPolicy : DocumentPolicy {
     override fun evaluate(request: PolicyRequest): PolicyDecision = PolicyDecision(allowed = true)
 }
 
+/**
+ * Diagnostics produced by document validation.
+ * @property diagnostics Diagnostics explaining the result.
+ */
 public data class ValidationResult(public val diagnostics: List<Diagnostic>) {
+    /** Whether validation reported no errors. */
     public val isValid: Boolean get() = diagnostics.none { it.severity == DiagnosticSeverity.ERROR }
 }
 
+/** Validates a document against a compiled schema, constraints and policy. */
 public object SchemaValidator {
+    /** Validates the document and returns diagnostics. */
     public fun validate(
         document: RichTextDocument,
         schema: CompiledSchema = RichTextSchemas.compiled,
@@ -664,6 +907,7 @@ public object SchemaValidator {
         return ValidationResult(diagnostics.toList())
     }
 
+    /** Validates the document and throws when validation fails. */
     public fun validateOrThrow(
         document: RichTextDocument,
         schema: CompiledSchema = RichTextSchemas.compiled,
@@ -980,12 +1224,17 @@ public object SchemaValidator {
     }
 }
 
+/** Normalized document and diagnostics produced while normalizing. */
 public data class NormalizationResult(
+    /** Canonical document produced by the operation. */
     public val document: RichTextDocument,
+    /** Diagnostics produced by the operation. */
     public val diagnostics: List<Diagnostic> = emptyList(),
 )
 
+/** Deterministically normalizes document structure for the selected schema. */
 public object DocumentNormalizer {
+    /** Normalizes document structure using the supplied schema and options. */
     public fun normalize(
         document: RichTextDocument,
         schema: CompiledSchema = RichTextSchemas.compiled,
@@ -1128,9 +1377,11 @@ public object DocumentNormalizer {
     }
 }
 
+/** Normalizes document structure using the supplied schema and options. */
 public fun RichTextDocument.normalize(schema: CompiledSchema = RichTextSchemas.compiled): NormalizationResult =
     DocumentNormalizer.normalize(this, schema)
 
+/** Validates the document and returns diagnostics. */
 public fun RichTextDocument.validate(
     schema: CompiledSchema = RichTextSchemas.compiled,
     constraints: DocumentConstraints = DocumentConstraints(),

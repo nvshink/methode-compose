@@ -2,10 +2,26 @@ package dev.methode.editor.core
 
 /** A UTF-16 document position. Atomic nodes have two addressable edges. */
 public sealed interface DocumentPoint {
+    /**
+     * A UTF-16 offset within the specified text block.
+     * @property blockId Stable ID of the affected block.
+     * @property offset UTF-16 offset within the text block.
+     */
     public data class Text(public val blockId: NodeId, public val offset: Int) : DocumentPoint
+    /**
+     * An edge before or after an atomic document node.
+     * @property nodeId Stable ID of the selected node.
+     * @property edge Edge before or after the atomic node.
+     */
     public data class NodeBoundary(public val nodeId: NodeId, public val edge: Edge) : DocumentPoint
 
-    public enum class Edge { BEFORE, AFTER }
+    /** The edge of an atomic node used by a document point. */
+    public enum class Edge {
+        /** Position before the atomic node. */
+        BEFORE,
+        /** Position after the atomic node. */
+        AFTER,
+    }
 }
 
 /**
@@ -15,6 +31,7 @@ public sealed interface DocumentPoint {
  */
 public class DocumentTextIndex(
     document: RichTextDocument,
+    /** Optional table ID defining a row-major address space. */
     public val insideTable: NodeId? = null,
 ) {
     private sealed interface Segment {
@@ -34,6 +51,7 @@ public class DocumentTextIndex(
     private val entries: List<Entry>
     private val byId: Map<NodeId, Entry>
 
+    /** Length of the virtual projection, including separators and atoms. */
     public val length: Long
 
     /** The text field projection. Newlines separate units; atoms use U+FFFC. */
@@ -59,22 +77,27 @@ public class DocumentTextIndex(
             .map { it.segment.id }
     }
 
+    /** Returns the start of the first text host, or null if none exists. */
     public fun firstTextPoint(): DocumentPoint.Text? = entries.firstNotNullOfOrNull { entry ->
         (entry.segment as? Segment.Text)?.let { DocumentPoint.Text(it.id, 0) }
     }
 
+    /** Returns the start of each text host in document order. */
     public fun textPoints(): List<DocumentPoint.Text> = entries.mapNotNull { entry ->
         (entry.segment as? Segment.Text)?.let { DocumentPoint.Text(it.id, 0) }
     }
 
+    /** Returns the first text-host start at or after a virtual offset. */
     public fun textPointAtOrAfter(offset: Long): DocumentPoint.Text? = entries.firstNotNullOfOrNull { entry ->
         if (entry.start < offset) null else (entry.segment as? Segment.Text)?.let { DocumentPoint.Text(it.id, 0) }
     }
 
+    /** Returns the end of the last text host ending at or before a virtual offset. */
     public fun textPointAtOrBefore(offset: Long): DocumentPoint.Text? = entries.lastOrNull {
         it.segment is Segment.Text && it.end <= offset
     }?.let { DocumentPoint.Text(it.segment.id, it.segment.length) }
 
+    /** Returns a preceding text-host end, or the first text-host start if none precedes the offset. */
     public fun nearestTextPoint(offset: Long): DocumentPoint.Text? {
         val before = entries.lastOrNull { it.segment is Segment.Text && it.end <= offset }
         if (before != null) return DocumentPoint.Text(before.segment.id, before.segment.length)
@@ -98,6 +121,7 @@ public class DocumentTextIndex(
         length = cursor
     }
 
+    /** Checks whether a point belongs to the index and lies on a valid UTF-16 boundary. */
     public fun contains(point: DocumentPoint): Boolean {
         val entry = byId[point.id()] ?: return false
         return when (point) {
@@ -107,6 +131,7 @@ public class DocumentTextIndex(
         }
     }
 
+    /** Maps a point to its virtual document offset, or null if it is invalid. */
     public fun globalOffset(point: DocumentPoint): Long? {
         val entry = byId[point.id()] ?: return null
         return when (point) {
@@ -119,6 +144,7 @@ public class DocumentTextIndex(
         }
     }
 
+    /** Compares two valid points in document order, or returns null for an invalid point. */
     public fun compare(first: DocumentPoint, second: DocumentPoint): Int? {
         val a = globalOffset(first) ?: return null
         val b = globalOffset(second) ?: return null
@@ -134,6 +160,7 @@ public class DocumentTextIndex(
         return entry.point(offset)
     }
 
+    /** Returns the next valid point, skipping the interior of surrogate pairs, or null. */
     public fun next(point: DocumentPoint): DocumentPoint? {
         val entry = byId[point.id()] ?: return null
         val index = entries.indexOf(entry)
@@ -145,6 +172,7 @@ public class DocumentTextIndex(
         } else entries.getOrNull(index + 1)?.point(0)
     }
 
+    /** Returns the preceding valid point, skipping the interior of surrogate pairs, or null. */
     public fun previous(point: DocumentPoint): DocumentPoint? {
         val entry = byId[point.id()] ?: return null
         val index = entries.indexOf(entry)
@@ -156,6 +184,7 @@ public class DocumentTextIndex(
         } else entries.getOrNull(index - 1)?.let { it.point(it.segment.length) }
     }
 
+    /** Returns indexed node IDs intersecting the range, in document order. */
     public fun blocksBetween(first: DocumentPoint, second: DocumentPoint): List<NodeId> {
         val from = globalOffset(first) ?: return emptyList()
         val to = globalOffset(second) ?: return emptyList()

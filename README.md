@@ -1,34 +1,73 @@
 # Methode Compose Editor
 
-`methode-compose` переориентируется в **Methode Compose Editor** — Kotlin Multiplatform-библиотеку для нативных rich-text и document editors на Compose Multiplatform.
+Methode Compose Editor is a Kotlin Multiplatform library for building document and rich-text editors with Compose Multiplatform. It combines a UI-independent Kotlin editing core with Compose surfaces, platform input adapters, and document formats.
 
-Целевая архитектура: pure Kotlin editor core в `commonMain`, Compose-first editing surface и узкие platform adapters для Android, iOS, Desktop/JVM и Web/Wasm. Текущая реализация считается прототипом; новая версия создаётся полным rewrite без совместимости со старым Kotlin API и JSON.
+The library is a prototype undergoing a rewrite. Code exists for Android, iOS, Desktop/JVM, and Web/Wasm, but production readiness and the full platform acceptance matrix have not been established. See the dated [implementation status](docs/implementation-status.md) and [release gates](docs/stage-9-release-gates.md).
 
-## Документация
+## Documentation
 
-- [Целевое видение и исходный план](new%20plan.md)
-- [Видение продукта](docs/product-vision.md)
-- [Целевая архитектура](docs/architecture.md)
-- [Модель документа и редактирования](docs/editor-model.md)
-- [Compose и платформы](docs/platforms.md)
-- [Собственный UI поверх controller](docs/custom-ui.md)
-- [Форматы и сохранность данных](docs/formats.md)
-- [Collaboration](docs/collaboration.md)
-- [План rewrite](docs/migration-plan.md)
-- [Поэтапная реализация](docs/implementation-plan.md)
-- [Качество и производительность](docs/quality-plan.md)
-- [Release gates и публикация](docs/stage-9-release-gates.md)
-- [Текущий статус](docs/implementation-status.md)
-- [Legacy M0 baseline и freeze policy](docs/legacy-baseline.md)
+- [Documentation index](docs/README.md)
+- [Business objectives](docs/business-objectives.md)
+- [Functional scope](docs/functional-scope.md)
+- [Plans, stages, versions and release records](docs/planning/README.md)
+- [API documentation and Dokka](docs/api-documentation.md)
+- [Changelog](CHANGELOG.md)
 
-Нормативными являются документы из `docs/`; архитектурные решения фиксируют ADR. Действующее направление закреплено в [ADR-004](docs/adr/ADR-004-compose-multiplatform-reset.md).
+The detailed architecture, model and platform documents contain target contracts; implementation and acceptance must be checked separately.
 
-Готовая Compose-реализация:
+## Compose entry point
+
+Three surfaces are available: `MethodeBasicTextField` for label-based inline
+editing, experimental `MethodeRichTextField` for real Compose chips in one text
+stream, and `MethodeTextField` for documents. See the
+[rich field API, size contract and verification status](docs/rich-text-field.md).
 
 ```kotlin
 val state = rememberMethodeTextFieldState(document)
 MethodeTextField(state)
 ```
 
-Для собственного UI используйте `EditorTextController` из `methode-editor-core`;
-он не зависит от Compose и принимает text, selection и IME composition.
+### Editor state lifetime and restoration
+
+The document and selection passed to `rememberMethodeTextFieldState` and
+`rememberMethodeEditorState` are **initial values**. Likewise, `initialContent`
+initializes `rememberMethodeBasicTextFieldState` and
+`rememberMethodeRichTextFieldState`. Recomposition with different
+initial values does not replace the current content, selection, or undo history.
+The state belongs to its composition and is disposed when it leaves it.
+
+To intentionally open or replace a document, change a host-owned identity or
+version and put the factory inside a Compose `key`:
+
+```kotlin
+key(documentVersion) {
+    val state = rememberMethodeTextFieldState(initialDocument = document)
+    MethodeTextField(state)
+}
+```
+
+Changing the key creates a new session from the supplied initial values and
+discards the previous session's undo/redo history. Increment the version only
+for an intentional replacement, not for each editor change. This is a reset,
+not an undoable edit or a merge with local changes. The overload taking an
+`EditorSession` instead adapts the session owned by the caller; passing a new
+session replaces the adapter. Changing the schema recreates the text-field
+session. For `rememberMethodeEditorState(initialDocument, ...)`, changing
+capabilities or the clipboard codec also recreates the session. Changing the
+text-field clipboard codec recreates its adapter but retains the session.
+
+These factories use `remember`, not `rememberSaveable`: configuration change,
+process death, or removing and recreating the composition does not automatically
+restore the editor. There is currently no built-in `Saver`. To restore, the host
+must persist `state.editor.session.snapshot.document`, and, if desired, its
+`selection` and `activeMarks`, using a format that supports its document schema
+(for example `CanonicalJsonFormat` from `methode-editor-format-json`). On
+recreation, decode and validate the document, construct an `EditorSession` with
+the restored document, selection, marks, schema and capabilities, then pass it
+to `rememberMethodeEditorState(session)` and render `MethodeEditor`. Handle
+missing, invalid, or incompatible saved data in the host. Restored sessions
+start with empty undo/redo history and revision zero; transient IME composition,
+focus, layout, and pending input are not restored. Persist large documents in
+durable storage rather than relying on a platform's limited saved-state bundle.
+
+For custom UI, `EditorTextController` in `methode-editor-core` provides a Compose-independent input bridge. Consult the source and generated API reference for its current contract.

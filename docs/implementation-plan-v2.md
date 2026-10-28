@@ -1,3 +1,3 @@
-# План заменён
+# Plan superseded
 
-Этот промежуточный план текущего prototype заменён [планом полного rewrite](migration-plan.md) и [поэтапным планом Methode Compose Editor](implementation-plan.md).
+This intermediate prototype plan is superseded by the [rewrite plan](migration-plan.md) and the [phased implementation plan](implementation-plan.md).

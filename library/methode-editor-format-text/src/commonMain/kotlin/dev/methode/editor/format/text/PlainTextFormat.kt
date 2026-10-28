@@ -20,6 +20,7 @@ import dev.methode.editor.core.ToggleNode
 
 /** Explicit, lossy plain-text projection. It is never used to decode editor input. */
 public object PlainTextFormat {
+    /** MIME identifier for plain text. */
     public const val id: String = "text/plain"
 
     /**
@@ -28,6 +29,7 @@ public object PlainTextFormat {
      */
     public fun project(document: RichTextDocument): String = renderBlocks(document.root.content, "").joinToString("\n")
 
+    /** Returns the lossy plain-text projection of the document. */
     public fun encode(document: RichTextDocument): String = project(document)
 
     private fun renderBlocks(nodes: List<RichTextNode>, indent: String): List<String> =

@@ -30,6 +30,7 @@ public class MethodeEditorGeometry internal constructor() {
     private var revisionState by mutableStateOf(0)
     internal val revision: Int get() = revisionState
 
+    /** Returns a modifier that records the host layout coordinates for hit testing. */
     public fun modifier(id: NodeId): Modifier = Modifier.onGloballyPositioned { coordinates ->
         val entry = entries.getOrPut(id, ::Entry)
         val bounds = coordinates.boundsInWindow()
@@ -39,6 +40,7 @@ public class MethodeEditorGeometry internal constructor() {
         if (changed) revisionState++
     }
 
+    /** Records the text layout for a host after it is measured. */
     public fun onTextLayout(id: NodeId, layout: TextLayoutResult) {
         val entry = entries.getOrPut(id, ::Entry)
         val previous = entry.layout
@@ -46,6 +48,7 @@ public class MethodeEditorGeometry internal constructor() {
         if (previous == null || previous.layoutInput != layout.layoutInput || previous.size != layout.size) revisionState++
     }
 
+    /** Removes layout and coordinate information for a host. */
     public fun forget(id: NodeId) {
         if (entries.remove(id) != null) revisionState++
     }
@@ -56,6 +59,7 @@ public class MethodeEditorGeometry internal constructor() {
         ?.takeIf { it.isAttached }
         ?.boundsInWindow()
 
+    /** Returns the caret rectangle in window coordinates, or null if layout is unavailable. */
     public fun caretRectInWindow(position: TextPosition): Rect? {
         val entry = entries[position.parentId] ?: return null
         val coordinates = entry.coordinates?.takeIf { it.isAttached } ?: return null
@@ -66,6 +70,7 @@ public class MethodeEditorGeometry internal constructor() {
         return Rect(topLeft, bottomRight)
     }
 
+    /** Hit-tests a window position against visible text hosts, optionally using the nearest host. */
     public fun positionAt(windowPosition: Offset, allowNearest: Boolean = true): TextPosition? = entries
         .mapNotNull { (id, entry) ->
             val coordinates = entry.coordinates?.takeIf { it.isAttached } ?: return@mapNotNull null

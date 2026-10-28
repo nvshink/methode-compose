@@ -1,8 +1,10 @@
-# Collaboration и синхронизация
+# Collaboration and synchronization
 
-## 1. Граница слоя
+This document describes a planned capability; source presence or a target version does not establish availability.
 
-Collaboration подключается после стабильной локальной transaction model:
+## 1. Layer boundary
+
+Collaboration follows a stable local transaction model:
 
 ```text
 EditorSession
@@ -13,13 +15,13 @@ Provider
   ↔ transport and durable storage
 ```
 
-`methode-editor-core`, Compose и format packages не зависят от CRDT или network.
+The core, Compose and format packages do not depend on CRDTs or networking.
 
-## 2. Решение по engine
+## 2. Engine decision
 
-CRDT implementation не выбирается в v0.1. До v0.4 выполняется convergence spike минимум для двух подходящих KMP-safe вариантов; ADR выбирает одну первую implementation по portability, transaction mapping, offline persistence, binary size и maintenance.
+No CRDT implementation is selected for v0.1. Before v0.4, a convergence spike evaluates at least two suitable KMP-safe candidates. An ADR selects the first implementation based on portability, transaction mapping, offline persistence, binary size and maintenance.
 
-Generic adapters для Yjs/Automerge/Loro не создаются заранее. `collaboration-core` выделяется только вместе с выбранной binding implementation.
+Generic Yjs, Automerge or Loro adapters are not created in advance. The collaboration-core module is introduced with the chosen binding implementation.
 
 ## 3. Public boundary
 
@@ -33,48 +35,48 @@ interface CollaborationBinding {
 }
 ```
 
-Transport methods не входят в Editor API. Один `EditorSession` имеет не более одного active binding.
+Transport methods are outside the editor API. An EditorSession has at most one active binding.
 
-## 4. Local и remote transactions
+## 4. Local and remote transactions
 
-- transaction имеет stable ID и origin;
-- local update не отражается обратно тому же origin;
-- remote update применяется как `origin = Remote` transaction;
-- remote change не попадает в local undo;
-- selection/decorations map после remote changes;
-- schema-invalid remote state блокирует editing и выдаёт fatal diagnostic.
+- Each transaction has a stable ID and origin.
+- Local updates are not echoed back to the same origin.
+- Remote updates are applied as transactions with remote origin.
+- Remote changes do not enter local undo history.
+- Selections and decorations are mapped after remote changes.
+- A schema-invalid remote state blocks editing and produces a fatal diagnostic.
 
-## 5. Offline и reconnect
+## 5. Offline and reconnect
 
-Provider хранит pending local updates до durable acknowledgement, восстанавливает outbox после restart, дедуплицирует updates и сообщает `offline/connecting/syncing/synced/error`. Нельзя сообщать `synced` до обещанного durable ACK.
+The provider retains pending local updates until durable acknowledgement, restores the outbox after restart, deduplicates updates and reports offline, connecting, syncing, synced or error. It must not report synced before the promised durable acknowledgement.
 
-Outbox/storage принадлежат provider/application layer, не editor core.
+Outbox and storage belong to the provider or application layer, not the editor core.
 
-## 6. Presence и schema negotiation
+## 6. Presence and schema negotiation
 
-Presence эфемерна, size-limited, throttled и не является permissions source. Она хранит session identity, display data, active document и mapped selection.
+Presence is ephemeral, size-limited and throttled; it is not a source of permissions. It carries session identity, display data, the active document and mapped selection.
 
-Handshake сообщает canonical format, schema и extension versions. Incompatible generation открывается read-only/error; schema migration не выполняется параллельно с peers старой generation.
+The handshake identifies canonical format, schema and extension versions. An incompatible generation opens read-only or returns an error; schema migration does not run concurrently with peers on an older generation.
 
-## 7. Comments, suggestions и snapshots
+## 7. Comments, suggestions and snapshots
 
-Comments используют durable anchors и отображаются decorations. Suggestions моделируют proposed operations; accept/reject создают transactions. Оба workflow идут после базовой convergence.
+Comments use durable anchors and appear as decorations. Suggestions model proposed operations; accepting or rejecting them creates transactions. Both workflows follow basic convergence.
 
-Version snapshot содержит generation, merge state or canonical reference, schema/extensions, checksum и server metadata. Restore создаёт новую generation либо явную forward transaction.
+A version snapshot contains the generation, merge state or canonical reference, schema and extensions, checksum and server metadata. Restore creates a new generation or an explicit forward transaction.
 
 ## 8. Convergence gates
 
-- concurrent text insert/delete;
-- delete parent против edit child;
-- block move против block edit;
-- offline changes двух peers и reconnect;
-- local undo после remote changes;
-- peer без extension сохраняет unknown node;
-- schema mismatch и coordinated migration;
-- crash между send и ACK.
+- Concurrent text insertions and deletions.
+- Parent deletion against child editing.
+- Block movement against block editing.
+- Offline changes by two peers followed by reconnect.
+- Local undo after remote changes.
+- A peer without an extension preserves an unknown node.
+- Schema mismatch and coordinated migration.
+- A crash between sending and acknowledgement.
 
-Все peers завершают scenario одинаковым canonical snapshot и сохранёнными unknown payloads.
+All peers finish each scenario with the same canonical snapshot and preserved unknown payloads.
 
-## 9. Не входит в SDK
+## 9. Outside the SDK
 
-Auth, teams, ACL database, billing, server deployment и attachment object storage остаются ответственностью приложения. SDK предоставляет binding/provider hooks и требования server validation.
+Authentication, teams, ACL databases, billing, server deployment and attachment object storage are application responsibilities. The SDK provides binding and provider hooks and server-validation requirements.

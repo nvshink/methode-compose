@@ -60,9 +60,19 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
+/**
+ * Versioned JSON representation of a document, also used for rich clipboard data.
+ *
+ * Encoding validates and normalizes the document against the supplied schema;
+ * decoding returns diagnostics through the result-oriented API. Use the same
+ * schema when exchanging documents containing extension nodes.
+ */
 public object CanonicalJsonFormat : ClipboardCodec {
+    /** Identifier of the canonical JSON format. */
     public const val id: String = "methode:canonical-json"
+    /** Format name stored in the JSON envelope. */
     public const val format: String = "methode-compose-editor"
+    /** Canonical JSON format version written and accepted by this codec. */
     public const val version: Int = 1
 
     override fun encode(document: RichTextDocument, schema: CompiledSchema): String =
@@ -79,6 +89,7 @@ public object CanonicalJsonFormat : ClipboardCodec {
 
     private val json = Json { prettyPrint = false; explicitNulls = false }
 
+    /** Normalizes and validates a document, then returns canonical JSON or throws on failure. */
     @OptIn(ExperimentalSerializationApi::class)
     public fun encode(
         document: RichTextDocument,
@@ -87,6 +98,7 @@ public object CanonicalJsonFormat : ClipboardCodec {
         schema: CompiledSchema = RichTextSchemas.compiled,
     ): String = encodeResult(document, constraints, policy, schema).getOrThrow()
 
+    /** Normalizes and validates a document and returns encoded JSON or diagnostics. */
     @OptIn(ExperimentalSerializationApi::class)
     public fun encodeResult(
         document: RichTextDocument,
@@ -115,6 +127,7 @@ public object CanonicalJsonFormat : ClipboardCodec {
         return CanonicalJsonEncodeResult(json.encodeToString(JsonElement.serializer(), source))
     }
 
+    /** Parses and validates canonical JSON under the supplied limits, policy and schema. */
     public fun decode(
         source: String,
         limits: JsonFormatLimits = JsonFormatLimits(),
@@ -175,6 +188,7 @@ public object CanonicalJsonFormat : ClipboardCodec {
         }
     }
 
+    /** Decodes canonical JSON or throws if the source is invalid. */
     public fun decodeOrThrow(
         source: String,
         limits: JsonFormatLimits = JsonFormatLimits(),
@@ -640,28 +654,44 @@ public object CanonicalJsonFormat : ClipboardCodec {
     private val NAMESPACED_ID = Regex("^[a-z][a-z0-9_.-]*:[a-z][a-z0-9_.-]*$")
 }
 
+/** Size, depth and unknown-extension limits applied when decoding JSON. */
 public data class JsonFormatLimits(
+    /** Maximum source length in characters. */
     public val maxInputCharacters: Int = 1_000_000,
+    /** Maximum number of characters permitted in the decoded document. */
     public val maxDocumentCharacters: Int = 100_000,
+    /** Maximum nesting depth permitted in the decoded document. */
     public val maxDocumentDepth: Int = 64,
+    /** Maximum nesting depth permitted in the input JSON. */
     public val maxJsonDepth: Int = 128,
+    /** Whether unknown extension nodes may be retained. */
     public val allowUnknownExtensions: Boolean = true,
 )
 
+/** Encoded JSON and any diagnostics from validation. */
 public data class CanonicalJsonEncodeResult(
+    /** Encoded JSON, or null when encoding failed. */
     public val source: String?,
+    /** Diagnostics associated with the result. */
     public val diagnostics: List<Diagnostic> = emptyList(),
 ) {
+    /** Whether a value is available and no error diagnostics were reported. */
     public val isSuccess: Boolean get() = source != null && diagnostics.none { it.severity == DiagnosticSeverity.ERROR }
 
+    /** Returns the result value or throws with the recorded diagnostics. */
     public fun getOrThrow(): String = source ?: error(diagnostics.joinToString { it.message })
 }
 
+/** Decoded document and any diagnostics from parsing or validation. */
 public data class CanonicalJsonDecodeResult(
+    /** Decoded document, or null when decoding failed. */
     public val document: RichTextDocument?,
+    /** Diagnostics associated with the result. */
     public val diagnostics: List<Diagnostic> = emptyList(),
 ) {
+    /** Whether a value is available and no error diagnostics were reported. */
     public val isSuccess: Boolean get() = document != null && diagnostics.none { it.severity == DiagnosticSeverity.ERROR }
 
+    /** Returns the result value or throws with the recorded diagnostics. */
     public fun getOrThrow(): RichTextDocument = document ?: error(diagnostics.joinToString { it.message })
 }

@@ -1,8 +1,10 @@
-# Methode Compose Editor: целевое видение и план
+# Methode Compose Editor: target vision and plan
 
-Methode Compose Editor — Kotlin Multiplatform-библиотека для создания нативных редакторов на Compose Multiplatform. Она должна покрывать путь от обычного rich-text поля до блочного редактора документов, не превращая каждый профиль в отдельный движок.
+This is the original target plan. Later detailed contracts and decisions are indexed in [docs](docs/README.md); dated status and release evidence determine what has actually been verified.
 
-Главный продукт — не готовый экран и не универсальный layout engine, а связка:
+Methode Compose Editor is a Kotlin Multiplatform library for building native Compose Multiplatform editors, from a simple rich-text field to a block document editor, without creating a separate engine for each profile.
+
+The product consists of:
 
 ```text
 Pure KMP editor core
@@ -12,11 +14,9 @@ Pure KMP editor core
 + optional collaboration
 ```
 
-Первая публичная версия — базовый rich-text editor. Она обязана одинаково работать на Android, iOS, Desktop/JVM и Web/Wasm.
+The first public version targets basic rich text with consistent behavior on Android, iOS, Desktop/JVM and Web/Wasm.
 
----
-
-## 1. Формулировка продукта
+## 1. Product definition
 
 ```text
 Methode Compose Editor
@@ -28,23 +28,21 @@ Methode Compose Editor
 └── optional collaboration
 ```
 
-Это не аналог Notion «из коробки», не web editor внутри WebView и не набор независимых `TextField`. Приложение собирает редактор из schema, commands, extensions, policies, formats и Compose slots.
+The product is not a ready-made Notion equivalent, a web editor in a WebView, or a set of independent TextFields. An application assembles its editor from schemas, commands, extensions, policies, formats and Compose slots.
 
-Профили — готовые композиции возможностей:
+Profiles are ready-made compositions of capabilities:
 
-- `plain`: обычный одно- или многострочный текст;
-- `inline`: chips, mentions и другие атомарные inline entities;
-- `rich-text`: paragraphs, headings, lists, marks и cross-block selection;
-- `block`: slash commands, block selection, drag-and-drop и custom blocks;
-- `document`: comments, suggestions, sections, history и collaboration.
+- plain: ordinary single- or multiline text.
+- inline: chips, mentions and other atomic inline entities.
+- rich-text: paragraphs, headings, lists, marks and cross-block selection.
+- block: slash commands, block selection, drag and drop and custom blocks.
+- document: comments, suggestions, sections, history and collaboration.
 
-Профили используют одно ядро и не образуют пять несовместимых API.
+Profiles share one core and do not form five incompatible APIs.
 
----
+## 2. Model and state separation
 
-## 2. Разделение модели и состояния
-
-Четыре состояния нельзя объединять:
+The following four kinds of state must remain separate:
 
 ```text
 Document model       persistent, portable, versioned
@@ -53,13 +51,9 @@ Compose view state   focus, IME composition, viewport, menus, drag state
 Collaboration state  peers, pending updates, connection status
 ```
 
-Document model — неизменяемое логическое дерево. В нём нет `MutableState`, `TextFieldState`, focus, toolbar state, cursors других пользователей или CRDT metadata.
+The document is an immutable logical tree without MutableState, TextFieldState, focus, toolbar state, other users' cursors or CRDT metadata. The pure Kotlin core creates editor snapshots after accepted transactions. The Compose module owns view state; collaboration is a separate layer.
 
-Editor snapshot создаётся pure Kotlin-ядром после принятой transaction. Compose view state принадлежит Compose-модулю. Collaboration подключается отдельным слоем.
-
----
-
-## 3. Архитектура KMP и Compose
+## 3. KMP and Compose architecture
 
 ```text
 Compose intent / text input
@@ -77,17 +71,15 @@ EditorChange(snapshot, changedNodeIds)
 granular Compose invalidation
 ```
 
-`commonMain` ядра содержит model, schema, commands, transactions, selection, history, validation, normalization и format contracts. Оно не зависит от Compose.
+Core commonMain contains model, schema, commands, transactions, selection, history, validation, normalization and format contracts without depending on Compose.
 
-`commonMain` Compose-модуля содержит общий renderer, state adapter, semantics и editing behavior. `androidMain`, `iosMain`, `jvmMain` и `wasmJsMain` добавляют только то, чего нет в общем Compose API: clipboard MIME, platform shortcuts, IME workarounds, drag-and-drop и accessibility bridges.
+The Compose module's commonMain contains shared rendering, state adapter, semantics and editing behavior. androidMain, iosMain, jvmMain and wasmJsMain add only capabilities absent from the common Compose API: clipboard MIME, platform shortcuts, IME workarounds, drag and drop, and accessibility bridges.
 
-Сначала используется общий Compose API. `expect/actual` вводится только для подтверждённого платформенного разрыва.
-
----
+Use common Compose APIs first. Introduce expect/actual only for a demonstrated platform gap.
 
 ## 4. Canonical document model
 
-Первая model family — rich text:
+The first model family is rich text:
 
 ```kotlin
 data class RichTextDocument(
@@ -101,21 +93,13 @@ sealed interface InlineNode
 sealed interface TextMark
 ```
 
-Базовые классы узлов:
+Basic node classes are editable text nodes with marks; structural document, paragraph, heading, list and list-item nodes; and atomic chip, mention, image, file and embed nodes.
 
-- text nodes — редактируемый текст и marks;
-- structural nodes — document, paragraph, heading, list, list item;
-- atomic nodes — chip, mention, image, file, embed.
+Stable IDs are mandatory for blocks and atomic nodes. Text leaves have no public IDs; a text position uses a stable parent and offset. Public collections are immutable. Internal structural sharing is allowed without exposing a specific persistent collection library in the API.
 
-Стабильные IDs обязательны для blocks и atomic nodes. Text leaves не получают публичные IDs; позиция текста задаётся через стабильного родителя и offset.
+## 5. Schema, constraints and policies
 
-Публичные коллекции неизменяемы. Внутренняя реализация может использовать structural sharing, но не раскрывает конкретную persistent-collection библиотеку в API.
-
----
-
-## 5. Schema, constraints и policies
-
-Schema задаёт типы nodes/marks, атрибуты и допустимую вложенность. Type IDs namespaced: `core:paragraph`, `acme:approval`.
+The schema defines node/mark types, attributes and permitted nesting. Type IDs are namespaced, for example `core:paragraph` and `acme:approval`.
 
 ```kotlin
 val schema = richTextSchema {
@@ -124,22 +108,11 @@ val schema = richTextSchema {
 }
 ```
 
-Разные механизмы не подменяют друг друга:
+Schema checks structure; constraints set static limits; policy authorizes actions in context; validation returns diagnostics; sanitization handles untrusted external input; and the server rechecks permissions. The schema is compiled once when the session is created. Unknown references, duplicate type IDs and ambiguous ownership are configuration errors.
 
-- schema проверяет структуру;
-- constraints задают статические лимиты;
-- policy разрешает действие в текущем контексте;
-- validation возвращает diagnostics;
-- sanitizer обрабатывает недоверенный внешний input;
-- server повторно проверяет permissions.
+## 6. Commands and transactions
 
-Schema компилируется один раз при создании editor session. Неизвестные ссылки, повторяющиеся IDs типов и неоднозначная ownership являются ошибкой конфигурации.
-
----
-
-## 6. Commands и transactions
-
-UI никогда не меняет document tree напрямую.
+UI never mutates the document tree directly.
 
 ```kotlin
 val result = editor.dispatch(
@@ -147,27 +120,22 @@ val result = editor.dispatch(
 )
 ```
 
-Command описывает намерение. Transaction содержит атомарный набор операций и результат mapping selection. Event сообщает о принятой или отклонённой transaction.
+A command describes intent. A transaction contains an atomic set of operations and selection mapping; an event reports acceptance or rejection.
 
 Pipeline:
 
-1. resolve command;
-2. capability, constraint и policy checks;
-3. построение transaction;
-4. применение операций;
-5. normalization;
-6. schema validation;
-7. commit snapshot;
-8. history/collaboration hooks;
-9. публикация `EditorChange`.
+1. Resolve the command.
+2. Check capabilities, constraints and policy.
+3. Build the transaction and apply operations.
+4. Normalize and validate the schema.
+5. Commit the snapshot.
+6. Run history/collaboration hooks and publish EditorChange.
 
-Rejected transaction не меняет document, selection, revision и history. Undo/redo строится на transactions и восстанавливает selection; remote transactions не попадают в local undo.
+Rejected transactions do not change document, selection, revision or history. Transaction-based undo/redo restores selection; remote transactions do not enter local undo.
 
----
+## 7. Selection and positions
 
-## 7. Selection и позиции
-
-Публичная selection model поддерживает:
+The public selection model supports:
 
 ```kotlin
 sealed interface EditorSelection {
@@ -178,23 +146,19 @@ sealed interface EditorSelection {
 }
 ```
 
-`TextPosition` использует block/parent ID и offset, а не единственный хрупкий offset всего документа. Любая операция обязана map selection либо вернуть typed fallback diagnostic.
-
-Cross-block selection входит в v0.1 basic rich text и проверяется отдельно на каждой платформе.
-
----
+TextPosition uses a block/parent ID and offset instead of a fragile single offset for the entire document. Every operation maps selection or returns a typed fallback diagnostic. Cross-block selection is part of v0.1 basic rich text and is tested separately on every platform.
 
 ## 8. Compose editing surface
 
-### v0.2: два публичных поля поверх одного core
+### v0.2: two public fields over one core
 
-`MethodeBasicTextField` — один logical editing surface для коротких rich-text сценариев. Он поддерживает marks, links, chips, bullet/ordered lists, undo/redo, clipboard и IME, но запрещает code block, независимые соседние blocks, block selection и cross-block navigation.
+MethodeBasicTextField is one logical editing surface for short rich-text scenarios. It supports marks, links, chips, bullet/ordered lists, undo/redo, clipboard and IME, while prohibiting code blocks, independent neighboring blocks, block selection and cross-block navigation.
 
-`MethodeTextField` — полноценный document editing surface для paragraph, heading, code block, списков и custom renderer registry. Его text hosts связаны одним document-order selection: Enter создаёт следующий block, Backspace/Delete склеивают соседние совместимые hosts, стрелки и selection передают focus без потери caret.
+MethodeTextField is a full document surface for paragraphs, headings, code blocks, lists and a custom renderer registry. Text hosts share document-order selection: Enter creates the next block, Backspace/Delete merge compatible neighboring hosts, and arrows/selection transfer focus without losing the caret.
 
-Оба API используют один `EditorSession` и pipeline `input → input rules → command → transaction → normalization → selection mapping`. Basic surface применяет `BasicSurfacePolicy`; full surface использует `MethodeEditorExtensionSet` и fallback renderer. Ввод Markdown-подобных маркеров форматируется realtime только после committed edit и объединяется с ним в одну undo-группу.
+Both APIs use one EditorSession and the pipeline input → input rules → command → transaction → normalization → selection mapping. The basic surface applies BasicSurfacePolicy; the full surface uses MethodeEditorExtensionSet and a fallback renderer. Markdown-like markers format in real time only after a committed edit and are combined with it in one undo group.
 
-Основной подход — block-based hybrid editor:
+The original target used a block-based hybrid approach:
 
 ```text
 Lazy document viewport
@@ -204,11 +168,9 @@ Lazy document viewport
 └── custom block        → extension renderer
 ```
 
-Один гигантский `BasicTextField` не используется как модель всего документа. Отдельные text blocks используют state-based Compose text input API. Atomic и custom nodes остаются отдельными composable, а document-level selection связывает блоки.
+Do not model the entire document as one giant BasicTextField. Individual text blocks use state-based Compose input; atomic and custom nodes remain separate composables, connected by document-level selection. TextFieldState is a transient editing buffer, not a second persistent document. During IME composition, the adapter must not reproject the field from the snapshot and destroy composition. A committed edit creates a minimal transaction and synchronizes only the affected block.
 
-`TextFieldState` — временный editing buffer, а не второй persistent document. Во время активной IME composition Compose adapter не должен перепроецировать поле из snapshot и разрушать composition. После committed edit adapter создаёт минимальную transaction и синхронизирует только затронутый блок.
-
-Публичный Compose API:
+Public Compose example:
 
 ```kotlin
 val editorState = rememberMethodeEditorState(
@@ -223,7 +185,7 @@ MethodeEditor(
 )
 ```
 
-Headless API остаётся доступным без Compose:
+Headless example:
 
 ```kotlin
 val editor = EditorSession.create(
@@ -234,65 +196,39 @@ val editor = EditorSession.create(
 editor.dispatch(EditorCommand.ToggleMark(CoreMarks.Bold))
 ```
 
-Базовый Compose-модуль зависит от Foundation, Runtime и UI, но не от Material 3. Toolbar, dialogs и визуальный дизайн принадлежат приложению; готовый Material пример живёт в sample, а отдельный Material-модуль появляется только при реальном повторно используемом поведении.
-
----
+The base Compose module depends on Foundation, Runtime and UI, not Material 3. The application owns toolbars, dialogs and visual design; a Material example lives in the sample, and a separate Material module requires real reusable behavior. These examples are historical design sketches; current APIs are documented in KDoc.
 
 ## 9. Compose-first performance contract
 
-Производительность закладывается с первой vertical slice, а не отдельной поздней фазой.
+Performance is built into the first vertical slice:
 
-Обязательные правила:
+- Stable NodeId as lazy item key, and contentType by block renderer type.
+- Each edit publishes IDs of actually changed nodes; unchanged visible blocks retain their state holders.
+- Do not turn the entire document into AnnotatedString, JSON or plain text on every keystroke.
+- Run serialization and search projection explicitly or incrementally.
+- Group input transactions for history without delaying visible input.
+- Keep decorations separate and invalidate only affected ranges.
+- Add virtualization over the block model without changing public document schema.
 
-- stable `NodeId` используется как lazy item key;
-- `contentType` разделяет типы block renderer;
-- один edit публикует IDs реально изменённых nodes;
-- неизменённые visible blocks не получают новый state holder;
-- document целиком не превращается в `AnnotatedString`, JSON или plain text на каждый keystroke;
-- serialization и search projection запускаются явно или инкрементально;
-- input transactions группируются для history, но не задерживают видимый ввод;
-- decorations хранятся отдельно и инвалидируют только затронутые ranges;
-- virtualization добавляется поверх block model без изменения public document schema.
+MethodeEditorState has stable identity and granular observable state without introducing Compose snapshot types into the core API.
 
-Compose `MethodeEditorState` имеет стабильную identity. Он хранит granular observable state, но не переносит Compose snapshot types в core API.
+Initial v0.1 budgets on recorded reference devices:
 
-Budget v0.1 на закреплённом reference device каждой платформы:
-
-- local input и отображение результата: p95 не хуже одного 60 Hz frame для документа до 1 000 простых blocks;
-- core transaction для активного text block: p95 ≤ 5 ms;
-- редактирование одного блока не рекомпозирует остальные неизменённые visible blocks;
-- открытие первого viewport документа из 10 000 простых blocks не требует compose/layout всех blocks;
-- repeated mount/unmount не оставляет линейно растущие subscriptions и text buffers.
-
----
+- Input to visible result p95 within one 60 Hz frame for up to 1,000 simple blocks.
+- Active text-block core transaction p95 ≤ 5 ms.
+- One-block editing does not recompose unchanged visible blocks.
+- Opening the first viewport of 10,000 simple blocks does not compose or lay out every block.
+- Repeated mount/unmount does not cause linearly growing retained subscriptions or text buffers.
 
 ## 10. Extensions
 
-Extension может добавлять только реализованные части:
+An extension may add implemented schema contributions, commands/input rules, validation/normalization, format codecs, plain-text projection, Compose block/inline renderers, clipboard codecs, decorations and lifecycle hooks.
 
-```text
-schema contribution
-commands and input rules
-validation and normalization
-format codecs
-plain-text projection
-Compose block/inline renderers
-clipboard codecs
-decorations
-lifecycle hooks
-```
+A model extension contains no @Composable. Compose renderers are registered by stable extension/type ID in the Compose module, preserving headless core and server-side reading without UI dependencies. Conflicting IDs fail initialization; hook order is deterministic. Do not introduce an engine abstraction with only one implementation.
 
-Model extension не содержит `@Composable`. Compose renderer регистрируется в Compose-модуле по стабильному extension/type ID. Это сохраняет headless core и позволяет серверу читать документ без UI dependency.
+## 11. Formats
 
-Конфликт одинаковых IDs — ошибка запуска. Порядок hooks детерминирован. Не создаётся engine abstraction с одной реализацией.
-
----
-
-## 11. Форматы
-
-Canonical JSON — стабильный переносимый snapshot. Runtime editor snapshot, Compose view state и collaboration updates не являются document format.
-
-Каждый adapter объявляет проверенные capabilities и возвращает diagnostics/losses:
+Canonical JSON is a stable portable snapshot. Runtime editor snapshots, Compose view state and collaboration updates are not document formats. Each adapter declares verified capabilities and returns diagnostics and losses:
 
 ```kotlin
 interface DocumentFormatAdapter<Source> {
@@ -303,30 +239,22 @@ interface DocumentFormatAdapter<Source> {
 }
 ```
 
-v0.1 включает canonical JSON и plain text. Markdown и sanitized HTML добавляются после стабилизации editing pipeline; DOCX остаётся поздним lossy adapter.
+v0.1 includes canonical JSON and plain text. Markdown and sanitized HTML follow a stable editing pipeline; DOCX is a later lossy adapter. Unknown extension nodes retain raw JSON and render as safe placeholders. A malformed core node is not disguised as unknown.
 
-Unknown extension nodes сохраняют raw JSON и отображаются безопасным placeholder. Malformed core node не маскируется под unknown.
+## 12. Clipboard and platform services
 
----
+Clipboard uses the same format pipeline. Read priority:
 
-## 12. Clipboard и platform services
+1. Internal Methode fragment.
+2. Safe supported rich format.
+3. Plain text.
+4. Files/images through host policy.
 
-Clipboard использует тот же format pipeline. Приоритет чтения:
-
-1. internal Methode fragment;
-2. безопасный поддерживаемый rich format;
-3. plain text;
-4. files/images через host policy.
-
-В v0.1 обязательны internal JSON fragment и plain-text fallback. Markdown/HTML MIME подключаются вместе с соответствующими adapters.
-
-Platform services не складываются заранее в отдельный «универсальный» модуль. Контракты находятся рядом с Compose consumer, а actual implementation добавляется только для реального различия Android/iOS/Desktop/Web.
-
----
+Internal JSON and plain-text fallback are required for v0.1. Markdown/HTML MIME support arrives with corresponding adapters. Do not create a universal platform-services module in advance. Contracts live near the Compose consumer; actual implementations are added only for real Android/iOS/Desktop/Web differences.
 
 ## 13. Collaboration
 
-Collaboration — опциональный слой после стабильной локальной transaction model:
+Collaboration is an optional layer after a stable local transaction model:
 
 ```text
 EditorSession
@@ -337,15 +265,11 @@ Provider
   ↔ transport/persistence
 ```
 
-Core и Compose packages не зависят от CRDT. Первая CRDT-технология выбирается отдельным ADR после convergence spike; абстракции Yjs/Automerge/Loro «на будущее» не создаются.
+Core and Compose do not depend on CRDTs. Select the first CRDT technology in a separate ADR after a convergence spike; do not create speculative Yjs/Automerge/Loro abstractions. Stable IDs, transaction origins, deterministic normalization and schema negotiation are established in core before collaboration.
 
-Stable IDs, transaction origins, deterministic normalization и schema negotiation закладываются в core до подключения collaboration.
+## 14. Modules
 
----
-
-## 14. Модули
-
-Целевая структура создаётся по мере появления поведения:
+The target structure grows with behavior:
 
 ```text
 library/
@@ -353,40 +277,24 @@ library/
 ├── methode-editor-compose
 ├── methode-editor-format-json
 ├── methode-editor-format-text
-├── methode-editor-format-markdown      # после v0.1
-├── methode-editor-format-html          # после v0.1
-├── methode-editor-collaboration-core   # после local pipeline
+├── methode-editor-format-markdown      # after v0.1
+├── methode-editor-format-html          # after v0.1
+├── methode-editor-collaboration-core   # after local pipeline
 └── methode-editor-testing
 
 samples/
 └── composeApp                          # Android/iOS/Desktop/Web
 ```
 
-Пустые modules, compatibility facades и отдельные packages для каждого малого node type не создаются. Feature module выделяется только когда он уменьшает dependency graph или имеет самостоятельный lifecycle.
+Do not create empty modules, compatibility facades or separate packages for every small node type. Extract a feature module only when it reduces the dependency graph or has an independent lifecycle.
 
----
+## 15. First release: basic rich text v0.1
 
-## 15. Первый релиз: basic rich text v0.1
+The target includes document, paragraph, heading, bullet/ordered list, list item and text nodes; bold, italic, inline code and link marks; stable block IDs; text and cross-block selection; insert/delete/split/merge/wrap/lift commands; transaction pipeline, validation, normalization and history; canonical JSON and plain-text projection; block-based Compose editing and read-only rendering; keyboard, focus, clipboard fallback and IME behavior; Android, iOS, Desktop/JVM and Web/Wasm samples/tests; and Foundation-only theming and renderer slots.
 
-В v0.1 входят:
+Chips and code blocks are planned for v0.2. Mentions/autocomplete, tables, images/files, drag and drop, slash menus, comments, suggestions, Markdown/HTML adapters, collaboration and a Material UI kit are outside the original v0.1 scope.
 
-- document, paragraph, heading, bullet/ordered list, list item и text nodes;
-- bold, italic, inline code и link marks;
-- stable block IDs;
-- text и cross-block selection;
-- insert/delete/split/merge/wrap/lift commands;
-- transaction pipeline, validation, normalization и history;
-- canonical JSON и plain-text projection;
-- block-based Compose editor и read-only renderer;
-- keyboard, focus, clipboard fallback и IME behavior;
-- Android, iOS, Desktop/JVM и Web/Wasm samples/tests;
-- Foundation-only theming and renderer slots.
-
-В v0.2 входят chips и code block. Не входят: mentions/autocomplete, tables, images/files, drag-and-drop, slash menu, comments, suggestions, Markdown/HTML adapters, collaboration и Material UI kit.
-
----
-
-## 16. Дальнейший release train
+## 16. Later release train
 
 ```text
 Foundation
@@ -398,26 +306,22 @@ Foundation
   → 1.0 stabilization
 ```
 
-Каждый package появляется вместе с поведением, тестом и public entry point. Фаза не начинается при красном exit gate предыдущей.
+Every package appears with behavior, a test and a public entry point. A phase does not start while the preceding exit gate is red.
 
----
+## 17. Main risks
 
-## 17. Главные риски
+- IME/composition on Gboard, Samsung Keyboard, iOS keyboards, CJK, Web/Wasm and Desktop.
+- Cross-block selection across multiple text surfaces.
+- Focus handoff during Enter/Backspace and lazy item disposal.
+- Platform clipboard differences.
+- Recomposition storms and full copying of large documents.
+- Schema mismatch and unknown nodes.
+- History grouping and remote origins.
+- Accessibility of custom/atomic nodes.
+- Lossy format conversion.
 
-- IME/composition на Gboard, Samsung Keyboard, iOS keyboards, CJK, Web/Wasm и Desktop;
-- cross-block selection поверх нескольких text surfaces;
-- focus handoff при Enter/Backspace и lazy item disposal;
-- clipboard различия платформ;
-- recomposition storms и полное копирование больших documents;
-- schema mismatch и unknown nodes;
-- history grouping и remote origins;
-- accessibility custom/atomic nodes;
-- lossy format conversion.
+Data corruption, lost input/selection, schema-invalid transactions and an inaccessible primary keyboard/screen-reader workflow block release.
 
-Релиз блокируют corruption данных, потеря input/selection, schema-invalid transaction и недоступный keyboard/screen-reader основной сценарий.
+## 18. Main recommendation
 
----
-
-## 18. Основная рекомендация
-
-Строить Methode Compose Editor как pure Kotlin transaction engine и один общий Compose Multiplatform adapter с узкими platform actuals. Начать с полноценной, но ограниченной basic rich-text vertical slice на четырёх target families. Оптимизацию Compose проверять granular recomposition и input benchmarks с первой версии; расширения, форматы и collaboration подключать только после устойчивого локального editing pipeline.
+Build Methode Compose Editor as a pure Kotlin transaction engine and one shared Compose Multiplatform adapter with narrow platform actuals. Start with a complete but limited basic-rich-text vertical slice across four target families. Verify Compose optimization through granular recomposition and input benchmarks from the first version; add extensions, formats and collaboration only after the local editing pipeline is stable.

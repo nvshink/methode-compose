@@ -1,72 +1,42 @@
-# Текущий статус
+# Implementation status
 
-Дата актуализации: 2026-10-02.
+Last updated: 2026-10-02. This is a dated record, not a claim that the same checks have been rerun after later changes.
 
-Проект находится в активной миграции от single-host rich text к document editor
-с блоками. Код и sample остаются прототипом; production-ready support и выпуск
-на все KMP targets пока не подтверждены.
+The project is actively migrating from single-host rich text to a block-based document editor. The code and sample remain prototypes; production readiness and release across all KMP targets have not been established.
 
-## Реализовано в исходниках
+## Present in the source
 
-- `methode-editor-core` содержит document model, schema validation, editor
-  session, text-host controller и текущий document input controller.
-- `methode-editor-compose` содержит common document surface и platform input
-  adapters для Android, iOS, JVM Desktop и Wasm.
-- `methode-editor-format-json` содержит версионированный canonical JSON codec,
-  включая schema-declared editable extension blocks.
-- `methode-editor-format-text` содержит явную plain-text projection.
-- `samples/composeApp` показывает document и basic editing surfaces, toolbar,
-  clipboard adapter и JSON/plain-text preview.
+- `methode-editor-core` contains the document model, schema validation, editor session, text-host controller and current document input controller.
+- `methode-editor-compose` contains a common document surface and platform input adapters for Android, iOS, JVM Desktop and Wasm.
+- `methode-editor-format-json` contains a versioned canonical JSON codec, including schema-declared editable extension blocks.
+- `methode-editor-format-text` contains an explicit plain-text projection.
+- `samples/composeApp` demonstrates document and basic editing surfaces, a toolbar, clipboard adapter and JSON/plain-text preview.
 
-Эти пункты описывают наличие кода, а не прохождение platform acceptance gates.
+These statements describe source presence, not passing platform acceptance gates.
 
 ## Platform evidence
 
-| Target | Adapter | Текущее подтверждение |
+| Target | Adapter | Evidence recorded on 2026-10-02 |
 | --- | --- | --- |
-| Android | Compose platform text input + `InputConnection` | APK установлен на Pixel 7 Pro. Gboard typing/Enter/Backspace/Undo, touch range/delete/autoscroll, IME candidate replacement и native hardware cut/paste/undo/redo прошли. |
-| iOS | UIKit `UITextView` interop | Library и sample прошли Kotlin/Native iOS Arm64 klib cross-compilation. Apple final linking, simulator/device, marked text, shortcuts, clipboard и VoiceOver не проверены. |
-| Desktop/JVM | Swing `JTextArea` input client | Windows sample: нативный ввод `DESKTOP`, Enter, Backspace merge, Undo/Redo, mouse range через три блока, cut/paste с восстановлением структуры и один undo после paste прошли. |
-| Web/Wasm | DOM `textarea` input client | IAB smoke подтвердил одно textarea, ввод/Enter/Backspace, Shift selection, emoji, таблицы и clipboard. Повторная проверка rich paste и focus restoration после drag прошла. |
+| Android | Compose platform text input and `InputConnection` | APK installed on Pixel 7 Pro. Gboard typing, Enter, Backspace, undo, touch range/delete/autoscroll, IME candidate replacement, and native hardware cut/paste/undo/redo passed. |
+| iOS | UIKit `UITextView` interop | Library and sample passed Kotlin/Native iOS Arm64 klib cross-compilation. Apple final linking, simulator/device behavior, marked text, shortcuts, clipboard and VoiceOver were not verified. |
+| Desktop/JVM | Swing `JTextArea` input client | Windows sample passed native `DESKTOP` input, Enter, Backspace merge, undo/redo, mouse range across three blocks, cut/paste with structure restored and one undo after paste. |
+| Web/Wasm | DOM `textarea` input client | IAB smoke confirmed one textarea, input/Enter/Backspace, Shift selection, emoji, tables and clipboard. A repeated check of rich paste and focus restoration after drag passed. |
 
-Проверены физический Android с Gboard, Windows keyboard/mouse/clipboard и Wasm
-в IAB. Полная IME/accessibility матрица остаётся открытой. Пользователь подтвердил,
-что среды iOS сейчас нет; Windows не может запустить iOS simulator или собрать
-native iOS binary с Apple toolchain. Подробные шаги и снимки — в
-[runtime evidence](evidence/README.md).
+Physical Android with Gboard, Windows keyboard/mouse/clipboard and Wasm in IAB were checked. The full IME and accessibility matrix remains open. An iOS environment was unavailable; Windows cannot run the iOS simulator or build a native iOS binary with Apple tooling. Steps and captures are in [runtime evidence](evidence/README.md).
 
-## Последние проверки
+## Latest recorded checks
 
-На 2026-10-02 core JVM suite прошёл 93/93, включая оба performance-budget
-проверки с порогом p95 5 ms и проверку атомарного итогового выделения. Compose
-JVM suite прошёл 48/48, включая stale Enter callback, cross-range echo,
-rich paste с сохранением marks и toggle children, один undo и вставку после atom;
-JSON format —
-12/12; plain-text format — 5/5. Desktop/JVM library и sample, Android library
-и debug APK скомпилировались. Wasm library/sample compile/link и webpack прошли.
+On 2026-10-02, the core JVM suite passed 93/93 tests, including both p95 5 ms performance-budget checks and atomic final selection. The Compose JVM suite passed 48/48, including stale Enter callbacks, cross-range echo, rich paste preserving marks and toggle children, a single undo and insertion after an atom. JSON passed 12/12 and plain text 5/5. Desktop/JVM library and sample, Android library and debug APK compiled. Wasm library/sample compilation, linking and webpack passed.
 
-Тест lazy buffer lifecycle для документа из 10 000 блоков ускорился с 98.394 s
-до 0.372 s после линейной реализации `EditorTextController.hosts` и holder
-projection. Assertions теста не менялись: он проверяет ноль retained buffers до
-запроса и один buffer после запроса активного host; он не измеряет общий editing
-workload на 10 000 блоках.
+The lazy-buffer lifecycle test for 10,000 blocks improved from 98.394 s to 0.372 s after linearizing `EditorTextController.hosts` and holder projection. Assertions were unchanged: no retained buffers before requesting a host and one buffer after requesting the active host. This is not a measurement of the full 10,000-block editing workload.
 
-iOS library и sample прошли Kotlin/Native iOS Arm64 cross-compilation после
-исправления конструктора `UITextView`; Apple final linking и runtime не проверены.
-Android и Windows разблокированы пользователем; перечисленные runtime smoke
-прошли. Wasm rich paste теперь восстанавливает два исходных абзаца, undo/redo
-работает одним шагом. Повторный quote→code drag через table сохраняет focus;
-copy даёт TSV и JSON с полной таблицей. Android input теперь запрашивает
-`TYPE_TEXT_FLAG_AUTO_CORRECT`; Gboard candidate replacement `teh`→`the ` и
-undo/redo прошли. Автоматическая коррекция по пробелу пока не подтверждена.
-CJK IME, screen readers, offscreen drag/autoscroll на остальных платформах и полная lifecycle матрица
-остаются непроверенными. Результаты не закрывают полную KMP/runtime матрицу.
+The iOS library and sample passed Kotlin/Native iOS Arm64 cross-compilation after a `UITextView` constructor fix; Apple final linking and runtime remain unverified. Android and Windows runtime smokes passed. Wasm rich paste restored two original paragraphs and undo/redo worked in one step. A repeated quote-to-code drag through a table retained focus; copy produced TSV and JSON containing the full table. Android requests `TYPE_TEXT_FLAG_AUTO_CORRECT`; Gboard candidate replacement `teh` → `the ` and undo/redo passed. Automatic correction on space was not confirmed.
 
-## Дальше
+CJK IME, screen readers, offscreen drag/autoscroll on other platforms and the full lifecycle matrix remain unverified. These results do not close the full KMP/runtime matrix.
 
-Android smoke также подтвердил caret visibility после открытия IME, ручную
-прокрутку без snap-back и touch edge-autoscroll с anchor вне viewport.
+## Next work
 
-Нужно получить Apple final-link/simulator evidence на macOS и пройти оставшуюся
-IME, offscreen selection, lifecycle и accessibility матрицу. См. [platform
-requirements](platforms.md) и [quality plan](quality-plan.md).
+Android smoke also confirmed caret visibility when the IME opens, manual scrolling without snap-back and touch edge-autoscroll with the anchor outside the viewport.
+
+Obtain Apple final-link and simulator evidence on macOS and complete the remaining IME, offscreen selection, lifecycle and accessibility matrix. See [platform requirements](platforms.md) and the [quality plan](quality-plan.md).

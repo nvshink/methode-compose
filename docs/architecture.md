@@ -1,23 +1,23 @@
-# Целевая архитектура
+# Target architecture
 
-## 1. Архитектурная позиция
+## 1. Architectural position
 
-Methode Compose Editor состоит из pure Kotlin rich-text engine и двух Compose Multiplatform editing surfaces поверх одного adapter/core pipeline. Универсальность находится в schema, commands, transactions, extensions, formats и platform service contracts; отдельный engine abstraction не создаётся.
+Methode Compose Editor consists of a pure Kotlin rich-text engine and two Compose Multiplatform editing surfaces over one adapter/core pipeline. Generality lives in schemas, commands, transactions, extensions, formats and platform service contracts; there is no separate engine abstraction.
 
-## 2. Границы состояния
+## 2. State boundaries
 
 ```text
 Canonical document  immutable, portable, versioned
 Editor snapshot     selection, active marks, revision
-Document address  block IDs, UTF-16 offsets, atomic node edges
-Document input    one active IME context and transient composition
+Document address    block IDs, UTF-16 offsets, atomic node edges
+Document input      one active IME context and transient composition
 Compose view state  layout registry, viewport, menus, selection geometry
 Collaboration       presence, pending updates, sync status
 ```
 
-Compose types не появляются в `methode-editor-core`. View state, runtime text buffers и decorations не сериализуются в canonical JSON.
+Compose types do not enter `methode-editor-core`. View state, runtime text buffers and decorations are not serialized to canonical JSON.
 
-## 3. Поток изменения
+## 3. Change flow
 
 ```text
 UI input/intent
@@ -32,9 +32,9 @@ UI input/intent
   → granular Compose update
 ```
 
-`EditorChange` сообщает минимум данных для обновления view. UI не мутирует nodes, а format adapter не создаёт пользовательские side effects.
+`EditorChange` reports the minimum data needed to update the view. UI does not mutate nodes, and format adapters do not produce user-visible side effects.
 
-## 4. Целевые модули
+## 4. Target modules
 
 ```text
 library/
@@ -42,95 +42,83 @@ library/
 ├── methode-editor-compose
 ├── methode-editor-format-json
 ├── methode-editor-format-text
-├── methode-editor-format-markdown      # v0.2
-├── methode-editor-format-html          # v0.2
-├── methode-editor-collaboration-core   # v0.4
+├── methode-editor-format-markdown      # planned v0.2
+├── methode-editor-format-html          # planned v0.2
+├── methode-editor-collaboration-core   # planned v0.4
 └── methode-editor-testing
 
 samples/
 └── composeApp
 ```
 
-Новый module создаётся только вместе с поведением, test suite и public entry point. Малые built-in nodes/marks остаются в core, пока отдельный dependency boundary не даёт измеримой пользы.
+Create a module together with its behavior, test suite and public entry point. Small built-in nodes and marks stay in core until a separate dependency boundary provides measurable benefit.
 
 ## 5. Dependency rules
 
-- `core` зависит только от KMP-safe libraries и не импортирует Compose, platform UI, formats или CRDT.
-- `compose` зависит от `core`, Compose Foundation/UI/Runtime и `format-json` для versioned internal clipboard payload; Material 3 не входит в base graph.
-- `format-*` зависят от core model/codec contracts, но не от Compose.
-- `collaboration-core` зависит от transaction contracts, но core не зависит от него.
-- `testing` предоставляет reusable contract suites без runtime dependency production artifacts.
-- sample может зависеть от Material 3 и всех демонстрируемых adapters.
-- deep imports, cycles и optional UI feature dependencies в `methode-editor-compose` запрещены. `format-json` остаётся обязательной implementation dependency только для внутреннего clipboard MIME.
+- Core depends only on KMP-safe libraries and does not import Compose, platform UI, formats or CRDT.
+- Compose depends on core, Compose Foundation/UI/Runtime and format-json for the versioned internal clipboard payload; Material 3 is excluded from the base graph.
+- Format modules depend on core model and codec contracts, not Compose.
+- Collaboration core depends on transaction contracts; core does not depend on it.
+- Testing provides reusable contract suites without adding a runtime dependency to production artifacts.
+- The sample may depend on Material 3 and every demonstrated adapter.
+- Deep imports, cycles and optional UI feature dependencies are forbidden in methode-editor-compose. Format-json remains a required implementation dependency only for the internal clipboard MIME.
 
 ## 6. Source-set layout
 
-`commonMain` содержит максимум общей реализации. Targets первой версии:
+Keep as much implementation as possible in commonMain. The first-version targets are Android through the KMP Android library target, iOS device and simulator, Desktop through JVM, and Web through Wasm browser.
 
-- Android через KMP Android library target;
-- iOS device/simulator targets;
-- Desktop через JVM target;
-- Web через Wasm browser target.
+Platform source sets contain only clipboard MIME, shortcuts, IME workarounds, drag and drop, pointer and context menu, and accessibility glue unavailable in common Compose APIs. Do not use expect/actual for classes without differing behavior.
 
-Platform source sets содержат только clipboard MIME, shortcuts, IME workarounds, drag/drop, pointer/context menu и accessibility glue, которых нет в common Compose API. `expect/actual` не используется для классов без различающегося поведения.
+## 7. Public and internal API
 
-## 7. Public и internal API
+The target public API includes:
 
-Публичны:
+- Canonical model and schema definitions.
+- EditorSession, immutable EditorSnapshot, commands, transactions and typed results.
+- Selections and positions, including EditorChange.changedNodeIds.
+- Extension, format and collaboration contracts.
+- DocumentPoint, DocumentTextIndex and DocumentInputController.
+- EditorTextController, EditorTextRange and EditorTextHostState for a single-host surface.
+- MethodeEditorState, rememberMethodeEditorState and MethodeEditor.
+- MethodeBasicTextField and its state for one logical surface.
+- MethodeTextField and its state for heterogeneous documents.
+- Renderer and decorator slots and platform capabilities.
 
-- canonical model и schema definitions;
-- `EditorSession`, immutable `EditorSnapshot`, commands, transactions и typed results;
-- selections/positions и `EditorChange.changedNodeIds`;
-- extension, format и collaboration contracts;
-- `DocumentPoint`, `DocumentTextIndex`, `DocumentInputController`;
-- `EditorTextController`, `EditorTextRange`, `EditorTextHostState` for a single-host surface;
-- `MethodeEditorState`, `rememberMethodeEditorState` и `MethodeEditor`;
-- `MethodeBasicTextField` / `MethodeBasicTextFieldState` для одного logical surface;
-- `MethodeTextField` / `MethodeTextFieldState` для heterogeneous documents;
-- renderer/decorator slots и platform capabilities.
-
-Внутренни:
-
-- storage/layout persistent collections;
-- Compose text-buffer reconciliation;
-- focus requester map, layout coordinates и selection geometry;
-- platform IME workarounds;
-- renderer caches и lazy viewport bookkeeping;
-- future CRDT layout.
+Internal details include persistent storage and layout collections, Compose buffer reconciliation, focus and geometry bookkeeping, platform IME workarounds, renderer caches, lazy viewport bookkeeping and future CRDT layout.
 
 ## 8. Compose optimization contract
 
-- `EditorTextController` и `DocumentInputController` имеют по одной подписке на свой `EditorSession`; каждый surface подписывается только на свой controller.
-- `MethodeEditorState` имеет stable identity и является Compose adapter над controller.
-- `MethodeTextField` имеет один input backend на документ; block renderers не владеют focus, IME и selection.
-- Block state holders keyed by `NodeId`; unchanged holders сохраняют identity.
-- Lazy items используют stable keys и content types.
-- Composition принадлежит одному активному текстовому узлу и не сбрасывается новым snapshot во время активного IME.
-- Transaction result перечисляет changed node IDs; invalidation не сравнивает и не сериализует весь document.
-- Full JSON/plain-text projection не выполняется на input path.
-- Decorations и UI state обновляются независимо от canonical model.
-- Structural sharing может использоваться внутри core, но конкретная collection implementation не является public API.
+- EditorTextController and DocumentInputController each have one subscription to their EditorSession; each surface subscribes only to its controller.
+- MethodeEditorState has stable identity and adapts the controller to Compose.
+- MethodeTextField has one input backend per document; block renderers do not own focus, IME or selection.
+- Block state holders are keyed by NodeId; unchanged holders retain identity.
+- Lazy items use stable keys and content types.
+- Composition belongs to one active text node and is not reset by a new snapshot during active IME composition.
+- Transaction results list changed node IDs; invalidation does not compare or serialize the entire document.
+- Full JSON or plain-text projection is not performed on the input path.
+- Decorations and UI state update independently of the canonical model.
+- Core may use structural sharing, but its collection implementation is not public API.
 
 ## 9. Extensions
 
-Model extension и Compose renderer разделены. Pure extension объявляет schema contribution, commands, normalization, validation и codecs. Compose registry сопоставляет namespaced type ID с renderer/input behavior.
+Model extensions and Compose renderers are separate. A pure extension declares schema contributions, commands, normalization, validation and codecs. The Compose registry maps a namespaced type ID to renderer and input behavior.
 
-`MethodeEditorExtensionSet` регистрирует renderer по `TypeId`; отсутствие renderer не ломает core и даёт atomic/fallback block. Редактируемый renderer обязан предоставлять геометрию текста и hit testing. Непрозрачный extension node остаётся атомарным. В документе существует ровно один platform input backend; он переживает смену активного блока.
+MethodeEditorExtensionSet registers a renderer by TypeId; a missing renderer does not break core and produces an atomic fallback block. Editable renderers must supply text geometry and hit testing. Opaque extension nodes remain atomic. A document has exactly one platform input backend, which survives changes of the active block.
 
-Одинаковые IDs или неоднозначная ownership завершают initialization ошибкой. Hooks выполняются в детерминированном порядке. Toolbar и visual design не входят в behavioral extension.
+Duplicate IDs or ambiguous ownership fail initialization. Hooks run in deterministic order. Toolbar and visual design are outside behavioral extensions.
 
-## 10. Storage, network и security
+## 10. Storage, network and security
 
-SDK не диктует storage backend. Application сохраняет canonical snapshots или collaboration state. Client policy улучшает UX, но server повторно проверяет permissions.
+The SDK does not mandate a storage backend. The application stores canonical snapshots or collaboration state. Client policy improves UX, but the server rechecks permissions.
 
-Canonical JSON, clipboard и remote updates считаются недоверенными: применяются size/depth limits, schema validation, URL/file host policies и safe fallback rendering.
+Canonical JSON, clipboard content and remote updates are untrusted: apply size and depth limits, schema validation, URL and file host policies, and safe fallback rendering.
 
-## 11. Отложенные решения
+## 11. Deferred decisions
 
-- CRDT engine выбирается после отдельного convergence spike.
-- Material components выделяются только после повторно используемого product behavior.
-- Generic workspace/engine abstractions появляются после второго специализированного engine.
-- Markdown synchronized-source и DOCX не проектируются до устойчивых import/export adapters.
-- Сложная virtualization вводится после benchmark, но block keys и incremental change contract существуют с v0.1.
+- Select a CRDT engine after a separate convergence spike.
+- Extract Material components only after reusable product behavior exists.
+- Introduce generic workspace or engine abstractions after a second specialized engine.
+- Do not design synchronized Markdown source or DOCX before stable import/export adapters.
+- Introduce complex virtualization after benchmarking; block keys and incremental change contracts exist from v0.1.
 
-Действующее решение: [ADR-004](adr/ADR-004-compose-multiplatform-reset.md).
+The current decision is [ADR-004](adr/ADR-004-compose-multiplatform-reset.md).

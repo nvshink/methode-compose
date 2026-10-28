@@ -24,7 +24,7 @@ jobs:
           - os: ubuntu-latest
             task: :samples:composeApp:compileKotlinWasmJs
           - os: windows-latest
-            task: :samples:composeApp:compileDebugKotlinAndroid
+            task: :samples:androidApp:compileDebugKotlin
           - os: windows-latest
             task: :samples:composeApp:compileKotlinDesktop
           - os: macos-latest

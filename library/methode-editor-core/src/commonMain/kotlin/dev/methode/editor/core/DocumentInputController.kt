@@ -1,8 +1,20 @@
 package dev.methode.editor.core
 
-/** A UI-neutral, block-local IME window over one document-wide editor session. */
+/**
+ * Exposes a block-local IME window over a document-wide [session].
+ *
+ * Composition is transient until committed. A session change that invalidates
+ * the composition target discards the preview before refreshing the input
+ * window. Call [dispose] when the UI no longer needs this controller; the
+ * caller remains responsible for closing the session.
+ *
+ * @param insideTable limits the editing address space to the specified table,
+ *   or null for the outer document.
+ */
 public class DocumentInputController(
+    /** Editor session whose state is projected into the input window. */
     public val session: EditorSession,
+    /** Optional table ID limiting the input address space. */
     public val insideTable: NodeId? = null,
 ) {
     private val listeners = mutableListOf<(DocumentInputController) -> Unit>()
@@ -13,10 +25,13 @@ public class DocumentInputController(
     private var composingDocument: RichTextDocument? = null
     private var composingActiveMarks: Set<MarkType> = emptySet()
 
+    /** ID of the active text block, or null if none is available. */
     public var activeBlockId: NodeId? = initialBlockId()
         private set
+    /** Current active-block text, including transient composition when present. */
     public var text: String = activeBlockId?.let(::canonicalText).orEmpty()
         private set
+    /** Current local UTF-16 selection in the input window. */
     public var selection: EditorTextRange = selectionForActiveBlock()
         private set
     /** Exact composition span in the transient active-block text, when supplied by the input method. */
@@ -49,6 +64,7 @@ public class DocumentInputController(
                 composingActiveMarks,
             )
         }
+    /** Document resulting from the current cross-block composition preview, if any. */
     public val compositionPreviewDocument: RichTextDocument? get() = compositionPreview?.document
     /** Maps the native local caret/selection into the preview document's resulting text host. */
     public val compositionPreviewSelection: EditorSelection.Range?
@@ -66,7 +82,9 @@ public class DocumentInputController(
             )
         }
 
+    /** Current canonical editor snapshot. */
     public val snapshot: EditorSnapshot get() = session.snapshot
+    /** Whether the input window currently holds transient composition. */
     public val isComposing: Boolean get() = composingBase != null
 
     init {
@@ -87,6 +105,7 @@ public class DocumentInputController(
         }
     }
 
+    /** Registers an input-state listener; close the returned handle to remove it. */
     public fun subscribe(listener: (DocumentInputController) -> Unit): EditorSubscription {
         if (disposed) return EditorSubscription { }
         listeners += listener
@@ -261,11 +280,13 @@ public class DocumentInputController(
         return result ?: selected
     }
 
+    /** Applies a local selection in the active text block. */
     public fun setSelection(selection: EditorTextRange): DispatchResult {
         val id = activeBlockId ?: return reject("No active text block.")
         return setBlockSelection(id, selection)
     }
 
+    /** Changes selection to a local range in the specified block. */
     public fun setBlockSelection(id: NodeId, selection: EditorTextRange): DispatchResult {
         if (activeBlockId != id && !setActiveBlock(id)) return reject("Text block is outside this input scope.")
         if (!selection.validFor(text)) return reject("Block selection is malformed.")
@@ -302,8 +323,10 @@ public class DocumentInputController(
         compositionRange = null
     }
 
+    /** Dispatches a command through the backing editor session. */
     public fun dispatch(command: EditorCommand): DispatchResult = session.dispatch(command)
 
+    /** Removes the session subscription and listeners without closing the session. */
     public fun dispose() {
         if (disposed) return
         disposed = true

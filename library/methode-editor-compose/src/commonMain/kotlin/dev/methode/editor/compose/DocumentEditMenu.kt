@@ -20,9 +20,13 @@ import dev.methode.editor.core.*
 
 /** Actions available to a custom document context menu. */
 public enum class MethodeEditorContextMenuAction {
+    /** Cut the current selection to the clipboard. */
     Cut,
+    /** Copy the current selection to the clipboard. */
     Copy,
+    /** Paste clipboard content into the document. */
     Paste,
+    /** Select the entire document. */
     SelectAll,
 }
 

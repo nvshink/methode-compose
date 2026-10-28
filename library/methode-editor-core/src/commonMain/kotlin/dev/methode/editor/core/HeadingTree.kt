@@ -2,9 +2,13 @@ package dev.methode.editor.core
 
 /** A heading in the document outline. */
 public data class HeadingTreeNode(
+    /** Stable ID of the heading block. */
     public val id: NodeId,
+    /** Heading level used to construct the outline. */
     public val level: Int,
+    /** Plain-text projection of the heading. */
     public val title: String,
+    /** Nested headings in document order. */
     public val children: List<HeadingTreeNode> = emptyList(),
 )
 
