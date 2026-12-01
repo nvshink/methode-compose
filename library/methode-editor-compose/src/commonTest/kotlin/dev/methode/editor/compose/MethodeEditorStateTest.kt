@@ -704,6 +704,21 @@ class MethodeEditorStateTest {
     }
 
     @Test
+    fun enterConvertsCodeFenceWithLanguageAndUndoRestoresIt() {
+        val id = NodeId("fence")
+        val state = MethodeEditorState(EditorSession.create(
+            RichTextDocument(DocumentId("fence-document"), listOf(ParagraphNode(id, listOf(TextNode("```kotlin"))))),
+            selection = caret(id, 9),
+        ))
+        state.handleEnter(id, TextRange(9))
+        val code = state.document.blocks.single() as dev.methode.editor.core.CodeBlockNode
+        assertEquals("kotlin", code.language)
+        state.undo()
+        assertEquals("```kotlin", text(state.document))
+        state.dispose()
+    }
+
+    @Test
     fun crossBlockCompositionPreviewProjectsTransientUnderlineAndCaret() {
         val first = NodeId("composition-first")
         val second = NodeId("composition-second")

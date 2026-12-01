@@ -15,7 +15,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew commonCoreTests publicationSmoke --no-configuration-cache
+      - run: bash ./gradlew commonCoreTests publicationSmoke --no-configuration-cache
 
   target-compilation:
     strategy:
@@ -43,7 +43,7 @@ jobs:
           if ($env:RUNNER_OS -eq "Windows") {
             & .\gradlew.bat "${{ matrix.task }}" --no-configuration-cache
           } else {
-            & ./gradlew "${{ matrix.task }}" --no-configuration-cache
+            & bash ./gradlew "${{ matrix.task }}" --no-configuration-cache
           }
 
   external-consumer:
@@ -55,4 +55,4 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew externalConsumerSmoke --no-configuration-cache
+      - run: bash ./gradlew externalConsumerSmoke --no-configuration-cache

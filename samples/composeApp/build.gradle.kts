@@ -31,8 +31,9 @@ kotlin {
             implementation(project(":library:methode-editor-compose"))
             implementation(project(":library:methode-editor-format-json"))
             implementation(project(":library:methode-editor-format-text"))
-            implementation(compose.runtime)
-            implementation(compose.foundation)
+            implementation(project(":library:methode-editor-format-markdown"))
+            implementation(libs.compose.runtime)
+            implementation(libs.compose.foundation)
             implementation(compose.material3)
             implementation(compose.materialIconsExtended)
         }

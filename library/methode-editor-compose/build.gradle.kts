@@ -33,11 +33,11 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":library:methode-editor-core"))
+            api(libs.compose.runtime)
+            api(libs.compose.foundation)
+            api(libs.compose.ui)
             implementation(project(":library:methode-editor-format-json"))
             implementation(libs.kotlinx.coroutines.core)
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.ui)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

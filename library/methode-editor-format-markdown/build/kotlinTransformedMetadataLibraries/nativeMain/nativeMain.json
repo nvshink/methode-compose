@@ -1,0 +1,62 @@
+[
+  {
+    "moduleId": {
+      "groupAndName": {
+        "group": "dev.methode",
+        "name": "methode-editor-core"
+      },
+      "componentId": {
+        "type": "project",
+        "projectPath": ":library:methode-editor-core",
+        "buildPath": ":"
+      }
+    },
+    "file": "C:\\Users\\lodle\\Documents\\Projects\\methode-compose\\library\\methode-editor-core\\build\\classes\\kotlin\\metadata\\iosMain\\klib\\methode-editor-core_iosMain",
+    "sourceSetName": "iosMain"
+  },
+  {
+    "moduleId": {
+      "groupAndName": {
+        "group": "dev.methode",
+        "name": "methode-editor-core"
+      },
+      "componentId": {
+        "type": "project",
+        "projectPath": ":library:methode-editor-core",
+        "buildPath": ":"
+      }
+    },
+    "file": "C:\\Users\\lodle\\Documents\\Projects\\methode-compose\\library\\methode-editor-core\\build\\classes\\kotlin\\metadata\\appleMain\\klib\\methode-editor-core_appleMain",
+    "sourceSetName": "appleMain"
+  },
+  {
+    "moduleId": {
+      "groupAndName": {
+        "group": "dev.methode",
+        "name": "methode-editor-core"
+      },
+      "componentId": {
+        "type": "project",
+        "projectPath": ":library:methode-editor-core",
+        "buildPath": ":"
+      }
+    },
+    "file": "C:\\Users\\lodle\\Documents\\Projects\\methode-compose\\library\\methode-editor-core\\build\\classes\\kotlin\\metadata\\nativeMain\\klib\\methode-editor-core_nativeMain",
+    "sourceSetName": "nativeMain"
+  },
+  {
+    "moduleId": {
+      "groupAndName": {
+        "group": "org.jetbrains",
+        "name": "markdown"
+      },
+      "componentId": {
+        "type": "module",
+        "group": "org.jetbrains",
+        "name": "markdown"
+      }
+    },
+    "file": "C:\\Users\\lodle\\Documents\\Projects\\methode-compose\\library\\methode-editor-format-markdown\\build\\kotlinTransformedMetadataLibraries\\nativeMain\\org.jetbrains-markdown-0.7.5-nativeMain-QUd4Hg.klib",
+    "sourceSetName": "nativeMain"
+  }
+]

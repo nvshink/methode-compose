@@ -519,6 +519,9 @@ public data class EditorHistoryLimits(
  * is no longer needed. Closing the session removes listeners and rejects later
  * commands. Local and non-local transactions have different history behavior;
  * see [dispatch].
+ *
+ * Confine the session and its subscriptions to one thread. Change listeners
+ * run synchronously on the thread that dispatches the command.
  */
 public class EditorSession private constructor(
     initial: EditorSnapshot,
@@ -526,13 +529,13 @@ public class EditorSession private constructor(
     private val constraints: EditorConstraints,
     private val policy: DocumentPolicy,
     private val capabilities: EditorCapabilities,
-    private val historyLimits: EditorHistoryLimits,
+    historyLimits: EditorHistoryLimits,
 ) {
-    private var current: EditorSnapshot = initial
+    private var state = EditorHistory.State(initial)
+    private val current: EditorSnapshot get() = state.snapshot
     private var closed: Boolean = false
     private val listeners = mutableListOf<(EditorChange) -> Unit>()
-    private val undoStack = mutableListOf<HistoryEntry>()
-    private val redoStack = mutableListOf<HistoryEntry>()
+    private val history = EditorHistory(historyLimits)
     private var historyGroup: HistoryGroup? = null
 
     /** Current immutable editor snapshot. */
@@ -544,11 +547,11 @@ public class EditorSession private constructor(
     /** Whether this session allows document changes. */
     public val isEditable: Boolean get() = capabilities.editable
     /** Whether undo is enabled or currently available. */
-    public val canUndo: Boolean get() = capabilities.canUndo && undoStack.isNotEmpty()
+    public val canUndo: Boolean get() = capabilities.canUndo && history.canUndo
     /** Whether redo is enabled or currently available. */
-    public val canRedo: Boolean get() = capabilities.canRedo && redoStack.isNotEmpty()
+    public val canRedo: Boolean get() = capabilities.canRedo && history.canRedo
     /** Number of undo and redo entries currently retained. */
-    public val historyEntryCount: Int get() = undoStack.size + redoStack.size
+    public val historyEntryCount: Int get() = history.size
 
     /** Applies a command as a local transaction and returns its result. */
     public fun dispatch(command: EditorCommand): DispatchResult {
@@ -556,9 +559,9 @@ public class EditorSession private constructor(
     }
 
     /**
-     * Applies a command with an explicit origin. Only LOCAL edits enter local
-     * undo history; non-local edits clear the local stack to avoid restoring a
-     * stale full-document snapshot over a remote/system change.
+     * Applies a command with an explicit origin. Local edits are added to undo
+     * history. Non-local changes rebase undo snapshots where the command can
+     * be applied and clear redo history.
      */
     public fun dispatch(command: EditorCommand, origin: TransactionOrigin): DispatchResult {
         if (closed) return rejected(command, Diagnostic(DiagnosticCode.POLICY_REJECTED, "Editor session is closed."), origin)
@@ -580,8 +583,7 @@ public class EditorSession private constructor(
 
     /** Clears undo and redo history and ends the current typing group. */
     public fun clearHistory() {
-        undoStack.clear()
-        redoStack.clear()
+        history.clear()
         historyGroup = null
     }
 
@@ -591,12 +593,7 @@ public class EditorSession private constructor(
      * normalized into formatting or a structural block change.
      */
     public fun coalesceLastHistoryEntry() {
-        if (undoStack.size < 2) return
-        val last = undoStack.removeLast()
-        val previous = undoStack.removeLast()
-        undoStack += previous.copy(after = last.after)
-        historyGroup = null
-        trimHistory()
+        if (history.coalesce()) historyGroup = null
     }
 
     /** Registers a change listener and returns an idempotent subscription handle. */
@@ -645,7 +642,7 @@ public class EditorSession private constructor(
             },
             revision = current.revision + 1,
         )
-        return commit(command, next, emptySet(), history = false, origin = origin)
+        return commit(command, state.copy(snapshot = next), emptySet(), recordHistory = false, origin = origin)
     }
 
     private fun edit(command: EditorCommand, origin: TransactionOrigin): DispatchResult {
@@ -668,10 +665,10 @@ public class EditorSession private constructor(
             constraints == EditorConstraints() &&
             policy === AllowAllPolicy
         val fastTextEditDelta = if (fastTextEditCandidate) fastTextEditCharacterDelta(command, before) else null
-        val fastTextEdit = fastTextEditDelta != null
-        if (fastTextEditDelta != null) {
-            val resultingCharacters = textLength(before.document.root).toLong() + fastTextEditDelta
-            if (resultingCharacters > constraints.maxCharacters) return rejected(
+        val fastTextEditCharacters = fastTextEditDelta?.let { state.textCharacters + it }
+        val fastTextEdit = fastTextEditCharacters != null
+        if (fastTextEditCharacters != null && fastTextEditCharacters > constraints.maxCharacters) {
+            return rejected(
                 command,
                 Diagnostic(
                     DiagnosticCode.MAX_CHARACTERS,
@@ -705,45 +702,53 @@ public class EditorSession private constructor(
             revision = before.revision + 1,
         )
         val changed = if (fastTextEdit) result.changedNodeIds else changedNodeIds(before.document, normalized) + result.changedNodeIds
-        return commit(command, next, changed, history = origin == TransactionOrigin.LOCAL, origin = origin, diagnostics = mapped.diagnostics)
+        val nextState = EditorHistory.State(
+            snapshot = next,
+            textCharacters = when {
+                fastTextEditCharacters != null -> fastTextEditCharacters
+                normalized === before.document -> state.textCharacters
+                else -> textLength(normalized.root).toLong()
+            },
+        )
+        return commit(command, nextState, changed, recordHistory = origin == TransactionOrigin.LOCAL, origin = origin, diagnostics = mapped.diagnostics)
     }
 
     private fun undo(origin: TransactionOrigin): DispatchResult {
         if (origin != TransactionOrigin.LOCAL) return rejected(EditorCommand.Undo, Diagnostic(DiagnosticCode.POLICY_REJECTED, "Undo is local-only."), origin)
         if (!capabilities.canUndo) return rejected(EditorCommand.Undo, Diagnostic(DiagnosticCode.POLICY_REJECTED, "Undo is disabled."))
         historyGroup = null
-        val entry = undoStack.removeLastOrNull()
+        val restored = history.undo()
             ?: return rejected(EditorCommand.Undo, Diagnostic(DiagnosticCode.POLICY_REJECTED, "Nothing to undo."))
-        redoStack += entry
         val before = current
-        val restored = entry.before.copy(revision = before.revision + 1)
-        return commit(EditorCommand.Undo, restored, changedNodeIds(before.document, restored.document), history = false, origin = origin)
+        val next = restored.copy(snapshot = restored.snapshot.copy(revision = before.revision + 1))
+        return commit(EditorCommand.Undo, next, changedNodeIds(before.document, next.snapshot.document), recordHistory = false, origin = origin)
     }
 
     private fun redo(origin: TransactionOrigin): DispatchResult {
         if (origin != TransactionOrigin.LOCAL) return rejected(EditorCommand.Redo, Diagnostic(DiagnosticCode.POLICY_REJECTED, "Redo is local-only."), origin)
         if (!capabilities.canRedo) return rejected(EditorCommand.Redo, Diagnostic(DiagnosticCode.POLICY_REJECTED, "Redo is disabled."))
         historyGroup = null
-        val entry = redoStack.removeLastOrNull()
+        val restored = history.redo()
             ?: return rejected(EditorCommand.Redo, Diagnostic(DiagnosticCode.POLICY_REJECTED, "Nothing to redo."))
-        undoStack += entry
         val before = current
-        val restored = entry.after.copy(revision = before.revision + 1)
-        return commit(EditorCommand.Redo, restored, changedNodeIds(before.document, restored.document), history = false, origin = origin)
+        val next = restored.copy(snapshot = restored.snapshot.copy(revision = before.revision + 1))
+        return commit(EditorCommand.Redo, next, changedNodeIds(before.document, next.snapshot.document), recordHistory = false, origin = origin)
     }
 
     private fun commit(
         command: EditorCommand,
-        next: EditorSnapshot,
+        nextState: EditorHistory.State,
         changed: Set<NodeId>,
-        history: Boolean,
+        recordHistory: Boolean,
         origin: TransactionOrigin = TransactionOrigin.LOCAL,
         diagnostics: List<Diagnostic> = emptyList(),
     ): DispatchResult {
-        val before = current
+        val beforeState = state
+        val before = beforeState.snapshot
+        val next = nextState.snapshot
         val transaction = EditorTransaction(command, before.revision, next.revision, origin = origin)
-        current = next
-        if (history) {
+        state = nextState
+        if (recordHistory) {
             val group = typingGroup(before, command, next)
             val beforeCaret = (before.selection as? EditorSelection.Text)
                 ?.takeIf { it.anchor.sameLogicalPosition(it.head) }
@@ -753,45 +758,15 @@ public class EditorSession private constructor(
                     it.caretOffset == beforeCaret.offset &&
                     it.marks == group.marks
             } == true
-            if (joinsTyping && undoStack.isNotEmpty()) {
-                undoStack[undoStack.lastIndex] = undoStack.last().copy(after = next)
-            } else {
-                undoStack += HistoryEntry(before, next)
-            }
-            redoStack.clear()
-            trimHistory()
-            historyGroup = group.takeIf { undoStack.lastOrNull()?.after == next }
+            history.record(beforeState, nextState, joinsTyping)
+            historyGroup = group.takeIf { history.canUndo }
         } else {
             historyGroup = null
             if (origin != TransactionOrigin.LOCAL) {
-                val rebased = undoStack.map { rebaseHistoryEntry(it, command) }
-                undoStack.clear()
-                undoStack.addAll(rebased)
-                redoStack.clear()
-                trimHistory()
+                history.rebase { rebaseHistoryState(it, command) }
             }
         }
         return applied(command, next, changed, !selectionEquivalent(before.selection, next.selection), notify = true, transaction = transaction, diagnostics = diagnostics)
-    }
-
-    /** Drops oldest entries until both configured history limits are satisfied. */
-    private fun trimHistory() {
-        fun retainedTextCharacters(): Long = (undoStack.asSequence() + redoStack.asSequence())
-            .sumOf { entry -> textLength(entry.before.document.root).toLong() + textLength(entry.after.document.root).toLong() }
-
-        var retainedCharacters = retainedTextCharacters()
-        while (historyEntryCount > historyLimits.maxEntries || retainedCharacters > historyLimits.maxRetainedTextCharacters) {
-            // Undo entries are chronological; discard the oldest first. In the
-            // redo stack, index zero is the farthest redo and can be discarded
-            // while preserving the next action to redo.
-            val removed = when {
-                undoStack.isNotEmpty() -> undoStack.removeAt(0)
-                redoStack.isNotEmpty() -> redoStack.removeAt(0)
-                else -> return
-            }
-            retainedCharacters -= textLength(removed.before.document.root).toLong() +
-                textLength(removed.after.document.root).toLong()
-        }
     }
 
     private fun applied(
@@ -808,23 +783,15 @@ public class EditorSession private constructor(
         return DispatchResult.Applied(change)
     }
 
-    private fun rebaseHistoryEntry(entry: HistoryEntry, remoteCommand: EditorCommand): HistoryEntry =
-        HistoryEntry(
-            before = rebaseHistorySnapshot(entry.before, remoteCommand),
-            after = rebaseHistorySnapshot(entry.after, remoteCommand),
-        )
-
-    private fun rebaseHistorySnapshot(snapshot: EditorSnapshot, remoteCommand: EditorCommand): EditorSnapshot {
-        if (remoteCommand is EditorCommand.SetSelection ||
-            remoteCommand is EditorCommand.Undo ||
-            remoteCommand is EditorCommand.Redo
-        ) return snapshot
+    private fun rebaseHistoryState(state: EditorHistory.State, remoteCommand: EditorCommand): EditorHistory.State {
+        if (remoteCommand is EditorCommand.SetSelection) return state
+        val snapshot = state.snapshot
         val result = applyCommand(snapshot, remoteCommand)
-        if (result is ApplyResult.Rejected) return snapshot
+        if (result is ApplyResult.Rejected) return state
         val normalized = DocumentNormalizer.normalize(result.document, schema, ensureTrailingParagraph = false).document
-        if (!SchemaValidator.validate(normalized, schema, constraints, policy).isValid) return snapshot
+        if (!SchemaValidator.validate(normalized, schema, constraints, policy).isValid) return state
         val mapped = mapSelection(snapshot.selection, snapshot.document, normalized)
-        return snapshot.copy(document = normalized, selection = mapped.selection)
+        return EditorHistory.State(snapshot.copy(document = normalized, selection = mapped.selection))
     }
 
     private fun rejected(
@@ -886,8 +853,6 @@ public class EditorSession private constructor(
         ): EditorSession = create(document, schema.compile().getOrThrow(), constraints, policy, selection, activeMarks, capabilities, historyLimits)
     }
 }
-
-private data class HistoryEntry(val before: EditorSnapshot, val after: EditorSnapshot)
 
 private data class HistoryGroup(
     val parentId: NodeId,
@@ -1713,7 +1678,12 @@ private fun duplicateNode(node: RichTextNode, requestedId: NodeId, used: Mutable
         is TodoNode -> TodoNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.content.map(::copy), node.checked)
         is ToggleNode -> ToggleNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.content.map(::copy), node.children.map(::copy), node.expanded)
         is QuoteNode -> QuoteNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.children.map { copy(it) as BlockNode })
-        is TableNode -> TableNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.rows.map { copy(it) as TableRow })
+        is TableNode -> TableNode(
+            nextId(if (root) requestedId else NodeId("${node.id.value}-copy")),
+            node.rows.map { copy(it) as TableRow },
+            node.hasHeader,
+            node.alignments,
+        )
         is TableRow -> TableRow(node.cells.map { copy(it) as TableCell })
         is TableCell -> TableCell(node.blocks.map { copy(it) as BlockNode })
         is BulletListNode -> BulletListNode(nextId(if (root) requestedId else NodeId("${node.id.value}-copy")), node.items.map { copy(it) as ListItemNode })
@@ -1796,7 +1766,9 @@ private fun insertTableRow(snapshot: EditorSnapshot, command: EditorCommand.Inse
         return reject("Table row block IDs must be unique.", command.tableId)
     }
     val row = TableRow(command.blockIds.map { id -> TableCell(listOf(ParagraphNode(id))) })
-    val index = command.index.coerceIn(0, table.rows.size)
+    val minimumIndex = if (table.hasHeader) 1 else 0
+    val requestedIndex = if (command.index == Int.MAX_VALUE && table.hasHeader) 1 else command.index
+    val index = requestedIndex.coerceIn(minimumIndex, table.rows.size)
     val rows = table.rows.toMutableList().apply { add(index, row) }
     val document = replaceNode(snapshot.document, table.id, table.copy(rows = rows))
         ?: return reject("Table could not be updated.", command.tableId)
@@ -1815,7 +1787,7 @@ private fun deleteTableRow(snapshot: EditorSnapshot, command: EditorCommand.Dele
     if (table.rows.size <= 1) return reject("A table must contain at least one row.", command.tableId)
     if (command.index !in table.rows.indices) return reject("Table row index is outside the table.", command.tableId)
     val rows = table.rows.toMutableList().apply { removeAt(command.index) }
-    val document = replaceNode(snapshot.document, table.id, table.copy(rows = rows))
+    val document = replaceNode(snapshot.document, table.id, table.copy(rows = rows, hasHeader = table.hasHeader && command.index != 0))
         ?: return reject("Table could not be updated.", command.tableId)
     return ApplyResult.Success(document, snapshot.selection, snapshot.activeMarks, setOf(table.id))
 }
@@ -1835,7 +1807,11 @@ private fun insertTableColumn(snapshot: EditorSnapshot, command: EditorCommand.I
         cells.add(index, TableCell(listOf(ParagraphNode(command.blockIds[rowIndex]))))
         TableRow(cells)
     }
-    val document = replaceNode(snapshot.document, table.id, table.copy(rows = rows))
+    val alignments = table.alignments.toMutableList().apply {
+        while (size < width) add(TableColumnAlignment.LEFT)
+        add(index, TableColumnAlignment.LEFT)
+    }
+    val document = replaceNode(snapshot.document, table.id, table.copy(rows = rows, alignments = alignments))
         ?: return reject("Table could not be updated.", command.tableId)
     val focus = command.blockIds.first()
     return ApplyResult.Success(
@@ -1853,7 +1829,11 @@ private fun deleteTableColumn(snapshot: EditorSnapshot, command: EditorCommand.D
     if (width <= 1) return reject("A table must contain at least one column.", command.tableId)
     if (command.index !in 0 until width) return reject("Table column index is outside the table.", command.tableId)
     val rows = table.rows.map { row -> TableRow(row.cells.toMutableList().apply { removeAt(command.index) }) }
-    val document = replaceNode(snapshot.document, table.id, table.copy(rows = rows))
+    val alignments = table.alignments.toMutableList().apply {
+        while (size < width) add(TableColumnAlignment.LEFT)
+        removeAt(command.index)
+    }
+    val document = replaceNode(snapshot.document, table.id, table.copy(rows = rows, alignments = alignments))
         ?: return reject("Table could not be updated.", command.tableId)
     return ApplyResult.Success(document, snapshot.selection, snapshot.activeMarks, setOf(table.id))
 }

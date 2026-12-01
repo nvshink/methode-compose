@@ -15,6 +15,23 @@ The library is a prototype undergoing a rewrite. Code exists for Android, iOS, D
 
 The detailed architecture, model and platform documents contain target contracts; implementation and acceptance must be checked separately.
 
+## Using the library in a Gradle project
+
+The preview version is `0.1.0-preview`. Run `bash ./gradlew publicationSmoke --no-configuration-cache`
+or `.\gradlew.bat publicationSmoke --no-configuration-cache` on Windows
+to publish the preview to `build/release-smoke-repository`. Add that directory
+as a Maven repository in your consumer's Gradle settings. The published JVM
+and Android artifacts target Java 17. The repository's automated checks use
+JDK 25 and Android SDK 37.
+
+- `dev.methode:methode-editor-core:0.1.0-preview` provides the document model, editor session, and input controllers.
+- `dev.methode:methode-editor-compose:0.1.0-preview` adds Compose surfaces and exports the core and the Compose dependencies used by its public API.
+- `dev.methode:methode-editor-format-json:0.1.0-preview` adds canonical JSON import and export.
+- `dev.methode:methode-editor-format-text:0.1.0-preview` adds lossy plain-text export.
+- `dev.methode:methode-editor-format-markdown:0.1.0-preview` adds CommonMark and GFM table/task-list import and export.
+
+The [Gradle consumer example](release/consumer/build.gradle.kts) compiles against the locally published coordinates.
+
 ## Compose entry point
 
 Three surfaces are available: `MethodeBasicTextField` for label-based inline

@@ -19,7 +19,6 @@
         android:debuggable="true"
         android:extractNativeLibs="false"
         android:label="Methode Editor"
-        android:testOnly="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar" >
         <activity
             android:name="dev.methode.sample.compose.MainActivity"

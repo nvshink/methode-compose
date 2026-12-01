@@ -1,0 +1,130 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../methode-editor-format-markdown/0.1.0-preview/methode-editor-format-markdown-0.1.0-preview.module",
+    "group": "dev.methode",
+    "module": "methode-editor-format-markdown",
+    "version": "0.1.0-preview",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.6.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "iosArm64ApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "non-jvm",
+        "org.gradle.usage": "kotlin-api",
+        "org.jetbrains.kotlin.native.target": "ios_arm64",
+        "org.jetbrains.kotlin.platform.type": "native"
+      },
+      "dependencies": [
+        {
+          "group": "dev.methode",
+          "module": "methode-editor-core",
+          "version": {
+            "requires": "0.1.0-preview"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.0"
+          }
+        },
+        {
+          "group": "org.jetbrains",
+          "module": "markdown",
+          "version": {
+            "requires": "0.7.5"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "methode-editor-format-markdown-iosArm64Main-0.1.0-preview.klib",
+          "url": "methode-editor-format-markdown-iosarm64-0.1.0-preview.klib",
+          "size": 52530,
+          "sha512": "57cec6b12ba50f915d205eb90c9fe3a7a30d9bc0093245bb2b881617ed94ed0d5dafbc9e275199deefe2b9110eed56f653a6103dd7a2acc31ea351925bbf9df4",
+          "sha256": "b517a1728bff27c88d20b6d17c2d66cde2f35a8f046f58ebe635da9bcdb1af8a",
+          "sha1": "35c91f6311703382b2489d42fddbc8a070883e3f",
+          "md5": "39b2362e5a273d489de2508c4cb630d5"
+        }
+      ]
+    },
+    {
+      "name": "iosArm64SourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "non-jvm",
+        "org.gradle.usage": "kotlin-runtime",
+        "org.jetbrains.kotlin.native.target": "ios_arm64",
+        "org.jetbrains.kotlin.platform.type": "native"
+      },
+      "files": [
+        {
+          "name": "methode-editor-format-markdown-iosarm64-0.1.0-preview-sources.jar",
+          "url": "methode-editor-format-markdown-iosarm64-0.1.0-preview-sources.jar",
+          "size": 8636,
+          "sha512": "3a88c352789beefd4ef5494998b07911126fcad4f6f00e17c442b0c36a78282cdc9951453d19d7ca493581b920d6e2ed2d2c80a968121de532642a1d96e3fa25",
+          "sha256": "66bf2d1a060f01d4a2a7ba90c9e460b9c06c28b48b365b5a74d8f338e0351d82",
+          "sha1": "797592bd2002d649ffcaf250ba72427bed33c9af",
+          "md5": "f60007c07fc477c0f225774fc842095a"
+        }
+      ]
+    },
+    {
+      "name": "iosArm64MetadataElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "non-jvm",
+        "org.gradle.usage": "kotlin-metadata",
+        "org.jetbrains.kotlin.native.target": "ios_arm64",
+        "org.jetbrains.kotlin.platform.type": "native"
+      },
+      "dependencies": [
+        {
+          "group": "dev.methode",
+          "module": "methode-editor-core",
+          "version": {
+            "requires": "0.1.0-preview"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.0"
+          }
+        },
+        {
+          "group": "org.jetbrains",
+          "module": "markdown",
+          "version": {
+            "requires": "0.7.5"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "methode-editor-format-markdown-iosarm64-0.1.0-preview-metadata.jar",
+          "url": "methode-editor-format-markdown-iosarm64-0.1.0-preview-metadata.jar",
+          "size": 261,
+          "sha512": "1487e5a20c9e4d74f298e07c42e96a61be11b7a768c3fbc199ee138cd68e1fc2267d1cfe3f11f288acc05df755315344d052cc5f6f751f126ab4fe1caa5125ea",
+          "sha256": "c6deada2fac53b8ea6523dbda77597b128006674616f140f04df23264c6d1aa3",
+          "sha1": "2ad14aed781c4a73ed4dbb421966d408a0a06686",
+          "md5": "f43436d6bec321290f6af228ad602604"
+        }
+      ]
+    }
+  ]
+}

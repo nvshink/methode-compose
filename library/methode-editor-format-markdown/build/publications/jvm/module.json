@@ -1,0 +1,123 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../methode-editor-format-markdown/0.1.0-preview/methode-editor-format-markdown-0.1.0-preview.module",
+    "group": "dev.methode",
+    "module": "methode-editor-format-markdown",
+    "version": "0.1.0-preview",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.6.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "jvmApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "dev.methode",
+          "module": "methode-editor-core",
+          "version": {
+            "requires": "0.1.0-preview"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "methode-editor-format-markdown-jvm-0.1.0-preview.jar",
+          "url": "methode-editor-format-markdown-jvm-0.1.0-preview.jar",
+          "size": 50275,
+          "sha512": "196b6fb6c34f27bd7e03f97474715e71661fb7f2788f9b08248688eb6fe34c30ab31fb174940fd585f841d05472c44c9f05ed0c6cffb63a6136fd6ab6db81055",
+          "sha256": "680ff0b669d01ae2342c948b3672451c4b657cb153757bf932dd13756aadd6f1",
+          "sha1": "0d6685b3e28dc813ee5ff803810ca7cc8fb09b92",
+          "md5": "0d7db696e655bd3505cb8893e53cc14f"
+        }
+      ]
+    },
+    {
+      "name": "jvmRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "dev.methode",
+          "module": "methode-editor-core",
+          "version": {
+            "requires": "0.1.0-preview"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.0"
+          }
+        },
+        {
+          "group": "org.jetbrains",
+          "module": "markdown",
+          "version": {
+            "requires": "0.7.5"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "methode-editor-format-markdown-jvm-0.1.0-preview.jar",
+          "url": "methode-editor-format-markdown-jvm-0.1.0-preview.jar",
+          "size": 50275,
+          "sha512": "196b6fb6c34f27bd7e03f97474715e71661fb7f2788f9b08248688eb6fe34c30ab31fb174940fd585f841d05472c44c9f05ed0c6cffb63a6136fd6ab6db81055",
+          "sha256": "680ff0b669d01ae2342c948b3672451c4b657cb153757bf932dd13756aadd6f1",
+          "sha1": "0d6685b3e28dc813ee5ff803810ca7cc8fb09b92",
+          "md5": "0d7db696e655bd3505cb8893e53cc14f"
+        }
+      ]
+    },
+    {
+      "name": "jvmSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "files": [
+        {
+          "name": "methode-editor-format-markdown-jvm-0.1.0-preview-sources.jar",
+          "url": "methode-editor-format-markdown-jvm-0.1.0-preview-sources.jar",
+          "size": 8636,
+          "sha512": "3a88c352789beefd4ef5494998b07911126fcad4f6f00e17c442b0c36a78282cdc9951453d19d7ca493581b920d6e2ed2d2c80a968121de532642a1d96e3fa25",
+          "sha256": "66bf2d1a060f01d4a2a7ba90c9e460b9c06c28b48b365b5a74d8f338e0351d82",
+          "sha1": "797592bd2002d649ffcaf250ba72427bed33c9af",
+          "md5": "f60007c07fc477c0f225774fc842095a"
+        }
+      ]
+    }
+  ]
+}

@@ -468,6 +468,88 @@ class EditorSessionTest {
     }
 
     @Test
+    fun historyBudgetFollowsUndoRedoBranchingAndCoalescing() {
+        val position = TextPosition(blockId, 1)
+        val source = RichTextDocument(DocumentId("history-budget"), listOf(
+            ParagraphNode(blockId, listOf(TextNode("a"))),
+        ))
+        val session = EditorSession.create(
+            source,
+            selection = EditorSelection.Text(position, position),
+            historyLimits = EditorHistoryLimits(maxEntries = 4, maxRetainedTextCharacters = 12),
+        )
+
+        for (letter in listOf("b", "c", "d")) {
+            assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertText(letter)))
+            session.endHistoryGroup()
+        }
+        assertEquals(2, session.historyEntryCount)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertEquals("ab", text(session.snapshot.document))
+        assertFalse(session.canUndo)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Redo))
+        assertEquals("abc", text(session.snapshot.document))
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertText("!")))
+        assertEquals(2, session.historyEntryCount)
+        assertFalse(session.canRedo)
+        session.coalesceLastHistoryEntry()
+        assertEquals(1, session.historyEntryCount)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertEquals("ab", text(session.snapshot.document))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Redo))
+        assertEquals("abc!", text(session.snapshot.document))
+        session.clearHistory()
+        assertEquals(0, session.historyEntryCount)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertText("?")))
+        assertEquals(1, session.historyEntryCount)
+    }
+
+    @Test
+    fun remoteEditRecalculatesTheRetainedHistoryBudget() {
+        val position = TextPosition(blockId, 1)
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("remote-history-budget"), listOf(
+                ParagraphNode(blockId, listOf(TextNode("a"))),
+            )),
+            selection = EditorSelection.Text(position, position),
+            historyLimits = EditorHistoryLimits(maxRetainedTextCharacters = 4),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertText("b")))
+        assertTrue(session.canUndo)
+        assertIs<DispatchResult.Applied>(session.dispatch(
+            EditorCommand.InsertText("x", TextPosition(blockId, 0)),
+            TransactionOrigin.REMOTE,
+        ))
+        assertEquals("xab", text(session.snapshot.document))
+        assertEquals(0, session.historyEntryCount)
+        assertFalse(session.canUndo)
+    }
+
+    @Test
+    fun fastTextEditEnforcesCharacterLimitAfterUndoAndRedo() {
+        val maxCharacters = EditorConstraints().maxCharacters
+        val position = TextPosition(blockId, 0)
+        val session = EditorSession.create(
+            RichTextDocument(DocumentId("character-budget"), listOf(
+                ParagraphNode(blockId, listOf(TextNode("a".repeat(maxCharacters - 1)))),
+            )),
+            selection = EditorSelection.Text(position, position),
+        )
+
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertText("b")))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Redo))
+        val rejected = assertIs<DispatchResult.Rejected>(session.dispatch(EditorCommand.InsertText("c")))
+        assertEquals(DiagnosticCode.MAX_CHARACTERS, rejected.reason.diagnostics.single().code)
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.Undo))
+        assertIs<DispatchResult.Applied>(session.dispatch(EditorCommand.InsertText("c")))
+        assertEquals(maxCharacters, text(session.snapshot.document).length)
+    }
+
+    @Test
     fun quoteSplitsMergesAndReusesDeletedLastBlockId() {
         val quoteId = NodeId("quote")
         val childId = NodeId("quote-child")

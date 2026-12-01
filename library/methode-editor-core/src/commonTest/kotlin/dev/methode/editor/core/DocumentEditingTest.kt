@@ -46,6 +46,39 @@ class DocumentEditingTest {
     }
 
     @Test
+    fun indexNavigationSkipsSurrogateInteriorsAndPreservesEmptyHosts() {
+        val last = NodeId("last")
+        val source = RichTextDocument(DocumentId("index-navigation"), listOf(
+            ParagraphNode(first, emptyList()),
+            DividerNode(divider),
+            ParagraphNode(second, listOf(TextNode("😀"))),
+            ParagraphNode(last, emptyList()),
+        ))
+        val index = DocumentTextIndex(source)
+        val firstPoint = DocumentPoint.Text(first, 0)
+        val lastPoint = DocumentPoint.Text(last, 0)
+        val points = listOf(
+            firstPoint,
+            DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.BEFORE),
+            DocumentPoint.NodeBoundary(divider, DocumentPoint.Edge.AFTER),
+            DocumentPoint.Text(second, 0),
+            DocumentPoint.Text(second, 2),
+            lastPoint,
+        )
+        assertEquals(points, (0L..index.length).mapNotNull(index::pointAt))
+        assertNull(index.pointAt(4))
+        assertNull(index.next(DocumentPoint.Text(second, 1)))
+        assertEquals(points, generateSequence(points.first(), index::next).toList())
+        assertEquals(points.asReversed(), generateSequence(points.last(), index::previous).toList())
+        assertEquals(firstPoint, index.textPointAtOrBefore(4))
+        assertEquals(lastPoint, index.textPointAtOrAfter(4))
+        assertEquals(firstPoint, index.nearestTextPoint(-1))
+        assertEquals(listOf(divider), index.atomsBetween(points[3], points[0]))
+        assertEquals(emptyList(), index.atomsBetween(points[1], points[1]))
+        assertEquals(listOf(divider, second), index.blocksBetween(points[4], points[2]))
+    }
+
+    @Test
     fun unknownBlockIsPreservedAndAddressableAsAnAtomicDocumentNode() {
         val unknown = UnknownBlockNode(
             NodeId("vendor-block"),

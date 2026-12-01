@@ -268,11 +268,18 @@ public data class TableCell(
     override val type: TypeId get() = BuiltInTypes.tableCell
 }
 
+/** Horizontal alignment of a table column. */
+public enum class TableColumnAlignment { LEFT, CENTER, RIGHT }
+
 /** A non-empty rectangular wrapper made from rows and cells. */
 public data class TableNode(
     override val id: NodeId,
     /** Table rows in document order. */
     public val rows: List<TableRow> = emptyList(),
+    /** Whether the first row is a semantic header row. Legacy tables default to ordinary rows. */
+    public val hasHeader: Boolean = false,
+    /** Column alignments in column order; missing entries use [TableColumnAlignment.LEFT]. */
+    public val alignments: List<TableColumnAlignment> = emptyList(),
 ) : WrapperNode {
     override val type: TypeId get() = BuiltInTypes.table
 }
@@ -1302,7 +1309,15 @@ public object DocumentNormalizer {
             children = node.children.map(::normalizeNode),
         )
         is QuoteNode -> node.copy(children = normalizeBlockChildren(node.id, node.children))
-        is TableNode -> node.copy(rows = normalizeTableRows(node.id, node.rows))
+        is TableNode -> {
+            val rows = normalizeTableRows(node.id, node.rows)
+            val width = rows.firstOrNull()?.cells?.size ?: 0
+            node.copy(
+                rows = rows,
+                hasHeader = node.hasHeader && rows.isNotEmpty(),
+                alignments = (node.alignments.take(width) + List((width - node.alignments.size).coerceAtLeast(0)) { TableColumnAlignment.LEFT }),
+            )
+        }
         is TableRow -> node.copy(cells = normalizeTableCells(node, node.cells))
         is TableCell -> node.copy(blocks = normalizeBlockChildren(NodeId("table-cell"), node.blocks))
         is DividerNode -> node

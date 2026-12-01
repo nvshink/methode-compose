@@ -86,14 +86,16 @@ class EditorTextControllerTest {
     }
 
     @Test
-    fun blockInputDelimiterCommitsEvenWhenImeKeepsCompositionActive() {
+    fun blockInputWaitsForImeCommit() {
         val id = NodeId("heading")
         val controller = controller(document(id, ""), id)
 
         assertNull(controller.applyTextChange(id, "#", EditorTextRange(1, 1), composing = true))
         assertNull(controller.applyTextChange(id, "##", EditorTextRange(2, 2), composing = true))
         assertNull(controller.applyTextChange(id, "###", EditorTextRange(3, 3), composing = true))
-        controller.applyTextChange(id, "### ", EditorTextRange(4, 4), composing = true)
+        assertNull(controller.applyTextChange(id, "### ", EditorTextRange(4, 4), composing = true))
+        assertTrue(controller.snapshot.document.contentBlocks.isEmpty())
+        controller.applyTextChange(id, "### ", EditorTextRange(4, 4), composing = false)
 
         val heading = controller.snapshot.document.contentBlocks.single() as HeadingNode
         assertEquals(3, heading.level)
@@ -147,7 +149,6 @@ class EditorTextControllerTest {
             Triple("[] item", TodoNode::class, "item"),
             Triple("> item", QuoteNode::class, "item"),
             Triple("\" item", QuoteNode::class, "item"),
-            Triple("```code", CodeBlockNode::class, "code"),
         )
         cases.forEachIndexed { index, (input, expected, expectedText) ->
             val id = NodeId("notion-source-$index")
@@ -216,7 +217,7 @@ class EditorTextControllerTest {
     }
 
     @Test
-    fun blockInputConversionHasItsOwnUndoBoundary() {
+    fun blockInputConversionSharesUndoBoundaryWithInput() {
         val id = NodeId("heading")
         val controller = controller(document(id, ""), id)
 
@@ -224,12 +225,43 @@ class EditorTextControllerTest {
         assertTrue(controller.snapshot.document.contentBlocks.single() is HeadingNode)
 
         controller.dispatch(EditorCommand.Undo)
-        assertTrue(controller.snapshot.document.contentBlocks.single() is ParagraphNode)
-        assertEquals("# ", controller.host(id)?.text)
-
-        controller.dispatch(EditorCommand.Undo)
+        assertTrue(controller.snapshot.document.blocks.single() is ParagraphNode)
         assertEquals("", controller.host(id)?.text)
         controller.dispose()
+    }
+
+    @Test
+    fun syntaxModeAndInlineMarkersPreserveSession() {
+        val id = NodeId("inline")
+        val controller = controller(document(id, "prefix **bold*"), id)
+        controller.syntaxMode = EditorSyntaxMode.DISABLED
+        controller.applyTextChange(id, "prefix **bold**", EditorTextRange(15, 15), composing = false)
+        assertEquals("prefix **bold**", controller.host(id)?.text)
+        controller.syntaxMode = EditorSyntaxMode.MARKDOWN
+        controller.dispatch(EditorCommand.Undo)
+        controller.applyTextChange(id, "prefix **bold**", EditorTextRange(15, 15), composing = false)
+        assertEquals(listOf(TextNode("prefix "), TextNode("bold", listOf(Bold))),
+            (controller.snapshot.document.blocks.single() as ParagraphNode).content)
+        controller.dispatch(EditorCommand.Undo)
+        assertEquals("prefix **bold*", controller.host(id)?.text)
+        controller.dispose()
+    }
+
+    @Test
+    fun taskMarkerWorksInOneCommitAndAfterListCreation() {
+        for (incremental in listOf(false, true)) {
+            val id = NodeId("task-$incremental")
+            val controller = controller(document(id, ""), id)
+            if (incremental) {
+                controller.applyTextChange(id, "- ", EditorTextRange(2, 2), composing = false)
+                controller.applyTextChange(id, "[x] ", EditorTextRange(4, 4), composing = false)
+            } else {
+                controller.applyTextChange(id, "- [x] ", EditorTextRange(6, 6), composing = false)
+            }
+            val todo = controller.snapshot.document.blocks.single() as TodoNode
+            assertTrue(todo.checked)
+            controller.dispose()
+        }
     }
 
     @Test

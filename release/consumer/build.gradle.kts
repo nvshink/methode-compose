@@ -12,7 +12,7 @@ plugins {
 val versionUnderTest = providers.gradleProperty("methodeVersion").orElse("0.1.0-preview")
 
 kotlin {
-    androidLibrary {
+    android {
         namespace = "dev.methode.release.consumer"
         compileSdk = 37
         minSdk = 24
@@ -27,11 +27,10 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation("dev.methode:methode-editor-core:${versionUnderTest.get()}")
             implementation("dev.methode:methode-editor-compose:${versionUnderTest.get()}")
             implementation("dev.methode:methode-editor-format-json:${versionUnderTest.get()}")
             implementation("dev.methode:methode-editor-format-text:${versionUnderTest.get()}")
-            implementation(compose.runtime)
+            implementation("dev.methode:methode-editor-format-markdown:${versionUnderTest.get()}")
         }
     }
 }

@@ -10,6 +10,7 @@ The project is actively migrating from single-host rich text to a block-based do
 - `methode-editor-compose` contains a common document surface and platform input adapters for Android, iOS, JVM Desktop and Wasm.
 - `methode-editor-format-json` contains a versioned canonical JSON codec, including schema-declared editable extension blocks.
 - `methode-editor-format-text` contains an explicit plain-text projection.
+- `methode-editor-format-markdown` contains the CommonMark/GFM adapter backed by JetBrains Markdown AST.
 - `samples/composeApp` demonstrates document and basic editing surfaces, a toolbar, clipboard adapter and JSON/plain-text preview.
 
 These statements describe source presence, not passing platform acceptance gates.

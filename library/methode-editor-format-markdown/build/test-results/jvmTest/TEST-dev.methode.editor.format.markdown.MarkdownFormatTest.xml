@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="MarkdownFormatTest[jvm]" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-11-23T11:22:38.344Z" hostname="NOUTBOOKER" time="1.102">
+  <properties/>
+  <testcase name="orderedListKeepsMultipleParagraphsAndNestedLists[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.76"/>
+  <testcase name="hardBreakMarkersNormalizeAndRoundTripInsideQuotes[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.032"/>
+  <testcase name="quoteExportPreservesBlankLinesBetweenParagraphs[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.015"/>
+  <testcase name="trailingAndInterParagraphLineEndingsAreNotLosses[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.006"/>
+  <testcase name="unclosedFenceDoesNotDropBacktickPrefixedLastLine[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.007"/>
+  <testcase name="imageLossInAtxHeadingPointsToTheImageOnly[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.024"/>
+  <testcase name="setextHeadingInTaskListItemIsNotFlattenedIntoTodoText[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.067"/>
+  <testcase name="listContinuationCodeBlocksKeepTheirIndentationOnExport[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.049"/>
+  <testcase name="escapedDelimitersStayLiteralAndTripleEmphasisKeepsBothMarks[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.014"/>
+  <testcase name="paragraphExportRoundTripsItsFinalLf[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.003"/>
+  <testcase name="backslashRunsBeforeLfKeepOnlyLiteralEscapedBackslashes[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.007"/>
+  <testcase name="whitespaceOnlyLinesSeparateParagraphs[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.003"/>
+  <testcase name="setextDetectionDoesNotTreatFencedCodeAsAParagraph[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.006"/>
+  <testcase name="softLineBreakIsSerializedAsOrdinaryWhitespace[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.009"/>
+  <testcase name="oneColumnTableAndShortRowsAreNormalizedWithoutLosingCells[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.013"/>
+  <testcase name="tableAlignmentIsImportedAndPreserved[jvm]" classname="dev.methode.editor.format.markdown.MarkdownFormatTest" time="0.016"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

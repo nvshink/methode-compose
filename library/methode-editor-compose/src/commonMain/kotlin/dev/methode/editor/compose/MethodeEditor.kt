@@ -97,6 +97,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -124,6 +125,7 @@ import androidx.compose.ui.window.PopupProperties
 import dev.methode.editor.core.BlockNode
 import dev.methode.editor.core.ClipboardCodec
 import dev.methode.editor.core.Bold
+import dev.methode.editor.core.BuiltInTypes
 import dev.methode.editor.core.BulletListNode
 import dev.methode.editor.core.ChipDefinition
 import dev.methode.editor.core.CompiledSchema
@@ -131,6 +133,7 @@ import dev.methode.editor.core.ChipNode
 import dev.methode.editor.core.CodeBlockNode
 import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.DispatchResult
+import dev.methode.editor.core.EditorSyntaxMode
 import dev.methode.editor.core.Diagnostic
 import dev.methode.editor.core.DiagnosticCode
 import dev.methode.editor.core.DocumentNode
@@ -161,6 +164,7 @@ import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TextPosition
 import dev.methode.editor.core.TableCell
 import dev.methode.editor.core.TableNode
+import dev.methode.editor.core.TableColumnAlignment
 import dev.methode.editor.core.TodoNode
 import dev.methode.editor.core.ToggleNode
 import dev.methode.editor.core.ExtensionTextNode
@@ -358,6 +362,10 @@ public typealias MethodeEditorBlockRegistry = MethodeEditorExtensionSet
 /** Compose state for the compact single-host editing surface. */
 @Stable
 public class MethodeBasicTextFieldState internal constructor(internal val shared: SingleHostTextFieldState) {
+    /** Input shortcut mode; changing it preserves the current session. */
+    public var syntaxMode: EditorSyntaxMode
+        get() = shared.controller.syntaxMode
+        set(value) { shared.controller.syntaxMode = value }
     internal constructor(
         controller: EditorTextController,
         chips: List<ChipDefinition> = emptyList(),
@@ -411,6 +419,10 @@ public class MethodeTextFieldState internal constructor(
     /** Underlying document editor state. */
     public val editor: MethodeEditorState,
 ) {
+    /** Input shortcut mode; changing it preserves document and history. */
+    public var syntaxMode: EditorSyntaxMode
+        get() = editor.syntaxMode
+        set(value) { editor.syntaxMode = value }
     /** The current canonical document content. */
     public val content: RichTextDocument get() = editor.document
 
@@ -512,19 +524,27 @@ public class MethodeEditorState public constructor(
     /** Optional codec used for rich clipboard fragments. */
     public val clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
 ) {
+    /** Input shortcut mode; changing it preserves document and history. */
+    public var syntaxMode: EditorSyntaxMode
+        get() = controller.syntaxMode
+        set(value) { controller.syntaxMode = value }
     /** Backing editor session. */
     public val session: EditorSession get() = controller.session
 
     /** Creates a Compose adapter for an existing session and optional clipboard codec. */
-    public constructor(session: EditorSession, clipboardCodec: ClipboardCodec? = CanonicalJsonFormat) :
-        this(EditorTextController(session), clipboardCodec)
+    public constructor(
+        session: EditorSession,
+        clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
+        markdownAutoformatEnabled: Boolean = true,
+    ) : this(EditorTextController(session, markdownAutoformatEnabled = markdownAutoformatEnabled), clipboardCodec)
 
     internal constructor(
         session: EditorSession,
         singleHost: Boolean,
         sequentialBlocksOnly: Boolean = false,
         clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
-    ) : this(EditorTextController(session, singleHost, sequentialBlocksOnly = sequentialBlocksOnly), clipboardCodec)
+        markdownAutoformatEnabled: Boolean = true,
+    ) : this(EditorTextController(session, singleHost, sequentialBlocksOnly = sequentialBlocksOnly, markdownAutoformatEnabled = markdownAutoformatEnabled), clipboardCodec)
 
     /** Creates a session from an initial document and wraps it in Compose state. */
     public constructor(
@@ -532,7 +552,8 @@ public class MethodeEditorState public constructor(
         capabilities: EditorCapabilities = EditorCapabilities(editable = true),
         selection: EditorSelection = EditorSelection.All,
         clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
-    ) : this(EditorSession.create(initialDocument, selection = selection, capabilities = capabilities), clipboardCodec)
+        markdownAutoformatEnabled: Boolean = true,
+    ) : this(EditorTextController(EditorSession.create(initialDocument, selection = selection, capabilities = capabilities), markdownAutoformatEnabled = markdownAutoformatEnabled), clipboardCodec)
 
     private var subscription: EditorSubscription? = null
     internal val documentInputController: DocumentInputController = DocumentInputController(session)
@@ -571,7 +592,7 @@ public class MethodeEditorState public constructor(
     private val blockInputJobs = LinkedHashMap<NodeId, Job>()
     private var pendingVerticalMove by mutableStateOf<PendingVerticalMove?>(null)
     private var crossBlockPointerSelectionActive by mutableStateOf(false)
-    private var semanticTextRevision = -1L
+    private var semanticTextDocument: RichTextDocument? = null
     private var semanticTextValue = ""
 
     /** Current immutable snapshot of the backing session. */
@@ -593,9 +614,10 @@ public class MethodeEditorState public constructor(
     internal val documentFocused: Boolean get() = documentFocusedState
     internal val documentInputVersion: Int get() = documentInputVersionState
     internal fun semanticTextProjection(): String {
-        if (semanticTextRevision != snapshot.revision) {
-            semanticTextRevision = snapshot.revision
-            semanticTextValue = DocumentTextIndex(document).text
+        val currentDocument = document
+        if (semanticTextDocument !== currentDocument) {
+            semanticTextValue = DocumentTextIndex(currentDocument).text
+            semanticTextDocument = currentDocument
         }
         return semanticTextValue
     }
@@ -1196,7 +1218,7 @@ public class MethodeEditorState public constructor(
             documentInputController.cancelComposition()
             return
         }
-        if (composition == null) controller.applyCommittedInputRules(id)
+        if (composition == null && result is DispatchResult.Applied && beforeDocument !== document) controller.applyCommittedInputRules(id)
         snapshot.selection.textHead()?.let { head ->
             if (head.parentId != id || blockInputChanged(beforeDocument, document, id)) {
                 requestFocus(head.parentId, head.offset)
@@ -1231,7 +1253,11 @@ public class MethodeEditorState public constructor(
             )
             add(enter)
         }
-        val result = dispatch(EditorCommand.Atomic(commands))
+        var result = dispatch(EditorCommand.Atomic(commands))
+        if (result is DispatchResult.Rejected && enter is EditorCommand.ApplyBlockInputRule) {
+            val fallback = enterCommand(id, caret, allowFence = false) ?: return
+            result = dispatch(EditorCommand.Atomic(commands.dropLast(1) + fallback))
+        }
         if (result is DispatchResult.Applied) {
             controller.applyCommittedInputRules(id)
             snapshot.selection.textHead()?.let { requestFocus(it.parentId, it.offset) }
@@ -1723,7 +1749,10 @@ public class MethodeEditorState public constructor(
         }
         val start = selection.min
         val command = enterCommand(id, start) ?: return true
-        val result = dispatch(command)
+        var result = dispatch(command)
+        if (result is DispatchResult.Rejected && command is EditorCommand.ApplyBlockInputRule) {
+            result = dispatch(enterCommand(id, start, allowFence = false) ?: return true)
+        }
         if (result is DispatchResult.Applied) {
             result.change.snapshot.selection.textHead()?.let { requestFocus(it.parentId, it.offset) }
         }
@@ -1737,20 +1766,30 @@ public class MethodeEditorState public constructor(
         val head = index.globalOffset(range.head) ?: return false
         val start = index.pointAt(minOf(anchor, head)) as? DocumentPoint.Text ?: return false
         val command = enterCommand(start.blockId, start.offset) ?: return false
-        val result = dispatch(EditorCommand.Atomic(listOf(
+        var result = dispatch(EditorCommand.Atomic(listOf(
             EditorCommand.DeleteDocumentRange(range.anchor, range.head),
             command,
         )))
+        if (result is DispatchResult.Rejected && command is EditorCommand.ApplyBlockInputRule) {
+            val fallback = enterCommand(start.blockId, start.offset, allowFence = false) ?: return false
+            result = dispatch(EditorCommand.Atomic(listOf(EditorCommand.DeleteDocumentRange(range.anchor, range.head), fallback)))
+        }
         if (result is DispatchResult.Applied) {
             result.change.snapshot.selection.textHead()?.let { requestFocus(it.parentId, it.offset) }
         }
         return true
     }
 
-    private fun enterCommand(id: NodeId, start: Int): EditorCommand? {
+    private fun enterCommand(id: NodeId, start: Int, allowFence: Boolean = true): EditorCommand? {
         val node = findNode(document.root, id)
         val itemId = controller.listItemIdForHost(id)
         val text = controller.host(id)?.text.orEmpty()
+        if (allowFence && controller.syntaxMode == EditorSyntaxMode.MARKDOWN && node is ParagraphNode && start == text.length) {
+            val fence = Regex("^```([^`\\s]*)$").matchEntire(text)
+            if (fence != null) return EditorCommand.ApplyBlockInputRule(
+                id, text, EditorCommand.SetBlockType(id, BuiltInTypes.codeBlock, language = fence.groupValues[1].ifEmpty { null }),
+            )
+        }
         return when {
             node is CodeBlockNode -> EditorCommand.InsertText("\n", TextPosition(id, start))
             itemId != null -> if (text.isEmpty()) {
@@ -1822,11 +1861,17 @@ public class MethodeEditorState public constructor(
         topLevelIndexes = emptyMap()
         ownerByNodeId = emptyMap()
         textHostIds = emptySet()
+        semanticTextDocument = null
+        semanticTextValue = ""
     }
 
     private fun applySnapshot(next: EditorSnapshot, change: dev.methode.editor.core.EditorChange? = null) {
         if (disposed) return
         val previousSelection = snapshotState.selection
+        if (semanticTextDocument !== next.document) {
+            semanticTextDocument = null
+            semanticTextValue = ""
+        }
         snapshotState = next
         canUndoState = session.canUndo
         canRedoState = session.canRedo
@@ -1883,6 +1928,7 @@ public class MethodeEditorState public constructor(
             }
         }
         val visuals = cachedSelectionVisuals
+        val composition = currentComposition()
         affectedBlockIds.forEach { blockId ->
             val rootIndex = topLevelIndexes[blockId] ?: return@forEach
             val block = next.document.root.content.getOrNull(rootIndex) as? BlockNode ?: return@forEach
@@ -1896,20 +1942,21 @@ public class MethodeEditorState public constructor(
             }
             holder.updateBlock(block)
             holder.updateSelection(visuals[block.id] ?: MethodeEditorSelection())
-            holder.updateDocumentInput(next.selection, compositionFor(block))
+            holder.updateDocumentInput(next.selection, composition.forBlock(block))
         }
         if (localTextEdit && previousSelection != next.selection) {
             holders.values.forEach { holder ->
                 if (holder.id !in affectedBlockIds) {
-                    holder.updateDocumentInput(next.selection, compositionFor(holder.block))
+                    holder.updateDocumentInput(next.selection, composition.forBlock(holder.block))
                 }
             }
         }
     }
 
-    internal fun compositionFor(block: BlockNode): MethodeEditorComposition? {
+    internal fun compositionFor(block: BlockNode): MethodeEditorComposition? = currentComposition().forBlock(block)
+
+    private fun currentComposition(): MethodeEditorComposition? {
         val projection = compositionProjection() ?: return null
-        if (!containsNode(block, projection.blockId)) return null
         return MethodeEditorComposition(
             blockId = projection.blockId,
             text = projection.text,
@@ -1918,13 +1965,17 @@ public class MethodeEditorState public constructor(
         )
     }
 
+    private fun MethodeEditorComposition?.forBlock(block: BlockNode): MethodeEditorComposition? =
+        this?.takeIf { containsNode(block, it.blockId) }
+
     private fun updateDocumentProjections() {
         val currentSelection = snapshot.selection
+        val composition = currentComposition()
         // `holders` is reconciled from this snapshot before controller input
         // notifications. Reuse each holder's current block rather than looking
         // it up in the complete block list once per holder.
         holders.values.forEach { holder ->
-            holder.updateDocumentInput(currentSelection, compositionFor(holder.block))
+            holder.updateDocumentInput(currentSelection, composition.forBlock(holder.block))
         }
     }
 }
@@ -2082,9 +2133,10 @@ public data class FocusRequest(
 public fun rememberMethodeEditorState(
     session: EditorSession,
     clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
+    markdownAutoformatEnabled: Boolean = true,
 ): MethodeEditorState {
     val recognitionScope = rememberCoroutineScope()
-    val state = remember(session, clipboardCodec) { MethodeEditorState(session, clipboardCodec) }
+    val state = remember(session, clipboardCodec, markdownAutoformatEnabled) { MethodeEditorState(session, clipboardCodec, markdownAutoformatEnabled) }
     state.attachRecognitionScope(recognitionScope)
     DisposableEffect(state) {
         onDispose(state::dispose)
@@ -2097,14 +2149,16 @@ private fun rememberMethodeEditorState(
     session: EditorSession,
     sequentialBlocksOnly: Boolean = false,
     clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
+    markdownAutoformatEnabled: Boolean = true,
 ): MethodeEditorState {
     val recognitionScope = rememberCoroutineScope()
-    val state = remember(session, sequentialBlocksOnly, clipboardCodec) {
+    val state = remember(session, sequentialBlocksOnly, clipboardCodec, markdownAutoformatEnabled) {
         MethodeEditorState(
             session,
             singleHost = false,
             sequentialBlocksOnly = sequentialBlocksOnly,
             clipboardCodec = clipboardCodec,
+            markdownAutoformatEnabled = markdownAutoformatEnabled,
         )
     }
     state.attachRecognitionScope(recognitionScope)
@@ -2127,9 +2181,10 @@ public fun rememberMethodeEditorState(
     capabilities: EditorCapabilities = EditorCapabilities(editable = true),
     selection: EditorSelection = EditorSelection.All,
     clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
+    markdownAutoformatEnabled: Boolean = true,
 ): MethodeEditorState {
     val recognitionScope = rememberCoroutineScope()
-    val state = remember(capabilities, clipboardCodec) {
+    val state = remember(capabilities, clipboardCodec, markdownAutoformatEnabled) {
         MethodeEditorState(
             EditorSession.create(
                 document = initialDocument,
@@ -2137,6 +2192,7 @@ public fun rememberMethodeEditorState(
                 capabilities = capabilities,
             ),
             clipboardCodec,
+            markdownAutoformatEnabled,
         )
     }
     state.attachRecognitionScope(recognitionScope)
@@ -2156,6 +2212,7 @@ public fun rememberMethodeBasicTextFieldState(
     initialContent: List<RichTextNode> = emptyList(),
     chips: List<ChipDefinition> = emptyList(),
     clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
+    markdownAutoformatEnabled: Boolean = true,
 ): MethodeBasicTextFieldState {
     val document = remember {
         RichTextDocument(
@@ -2169,8 +2226,8 @@ public fun rememberMethodeBasicTextFieldState(
             selection = EditorSelection.Text(TextPosition(basicTextHostId, 0), TextPosition(basicTextHostId, 0)),
         )
     }
-    val state = remember(session, chips, clipboardCodec) {
-        MethodeBasicTextFieldState(EditorTextController(session, singleHost = true), chips, clipboardCodec)
+    val state = remember(session, chips, clipboardCodec, markdownAutoformatEnabled) {
+        MethodeBasicTextFieldState(EditorTextController(session, singleHost = true, markdownAutoformatEnabled = markdownAutoformatEnabled), chips, clipboardCodec)
     }
     DisposableEffect(state) {
         onDispose(state::dispose)
@@ -2191,6 +2248,7 @@ public fun rememberMethodeTextFieldState(
     selection: EditorSelection = EditorSelection.All,
     schema: CompiledSchema = dev.methode.editor.core.RichTextSchemas.compiled,
     clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
+    markdownAutoformatEnabled: Boolean = true,
 ): MethodeTextFieldState {
     val session = remember(schema) {
         val initialRange = if (selection != EditorSelection.All) selection else {
@@ -2204,6 +2262,7 @@ public fun rememberMethodeTextFieldState(
         session = session,
         sequentialBlocksOnly = false,
         clipboardCodec = clipboardCodec,
+        markdownAutoformatEnabled = markdownAutoformatEnabled,
     )
     return remember(editor) { MethodeTextFieldState(editor) }
 }
@@ -3402,7 +3461,7 @@ private fun RenderTable(
                 modifier = Modifier
                     .padding(start = 8.dp)
                     .clickable(enabled = editable && block.rows.size > 1) {
-                        editor.deleteTableRow(block.id, block.rows.lastIndex)
+                        editor.deleteTableRow(block.id, if (block.hasHeader) 1 else block.rows.lastIndex)
                     }
                     .semantics { contentDescription = "Delete table row" },
             )
@@ -3425,7 +3484,12 @@ private fun RenderTable(
                             .border(1.dp, MethodeEditorDefaults.listMarkerColor)
                             .padding(6.dp),
                     ) {
-                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
+                        cell.blocks.forEach { child ->
+                            RenderNestedNode(
+                                child, state, editor, editable, quoteBackgroundColor,
+                                tableCellTextStyle(block, rowIndex, columnIndex),
+                            )
+                        }
                     }
                 }
             }
@@ -3511,26 +3575,27 @@ private fun RenderNestedNode(
     editor: MethodeEditorState,
     editable: Boolean,
     quoteBackgroundColor: Color,
+    tableCellStyle: TextStyle? = null,
 ) {
     val nestedId = containerId(node)
     DisposableEffect(editor.geometry, nestedId) {
         onDispose { nestedId?.let(editor.geometry::forget) }
     }
     when (node) {
-        is ParagraphNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default, "List item")
+        is ParagraphNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default.merge(tableCellStyle ?: TextStyle.Default), "List item")
         is HeadingNode -> RenderInlineBlock(
             node,
             node.content,
             state,
             editor,
             editable,
-            TextStyle(fontWeight = FontWeight.Bold),
+            TextStyle(fontWeight = FontWeight.Bold).merge(tableCellStyle ?: TextStyle.Default),
             "List item heading",
         )
-        is CodeBlockNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle(fontFamily = FontFamily.Monospace), "List item code")
-        is TodoNode -> RenderTodoNested(node, state, editor, editable)
-        is ToggleNode -> RenderToggleNested(node, state, editor, editable, quoteBackgroundColor)
-        is QuoteNode -> RenderQuoteNested(node, state, editor, editable, quoteBackgroundColor)
+        is CodeBlockNode -> RenderInlineBlock(node, node.content, state, editor, editable, TextStyle(fontFamily = FontFamily.Monospace).merge(tableCellStyle ?: TextStyle.Default), "List item code")
+        is TodoNode -> RenderTodoNested(node, state, editor, editable, tableCellStyle)
+        is ToggleNode -> RenderToggleNested(node, state, editor, editable, quoteBackgroundColor, tableCellStyle)
+        is QuoteNode -> RenderQuoteNested(node, state, editor, editable, quoteBackgroundColor, tableCellStyle)
         is TableNode -> RenderTableNested(node, state, editor, editable, quoteBackgroundColor)
         is DividerNode -> BasicText("────────", modifier = Modifier.fillMaxWidth().then(editor.geometry.modifier(node.id)))
         is UnknownBlockNode -> Column(
@@ -3540,8 +3605,8 @@ private fun RenderNestedNode(
             BasicText("Unsupported block · ${node.type.value}")
             BasicText(node.rawJson.take(160), style = TextStyle(fontFamily = FontFamily.Monospace))
         }
-        is BulletListNode -> RenderNestedList(node, state, editor, editable, quoteBackgroundColor, ordered = false, start = 1)
-        is OrderedListNode -> RenderNestedList(node, state, editor, editable, quoteBackgroundColor, ordered = true, start = node.start)
+        is BulletListNode -> RenderNestedList(node, state, editor, editable, quoteBackgroundColor, ordered = false, start = 1, tableCellStyle = tableCellStyle)
+        is OrderedListNode -> RenderNestedList(node, state, editor, editable, quoteBackgroundColor, ordered = true, start = node.start, tableCellStyle = tableCellStyle)
         else -> Unit
     }
 }
@@ -3553,6 +3618,7 @@ private fun RenderQuoteNested(
     editor: MethodeEditorState,
     editable: Boolean,
     quoteBackgroundColor: Color,
+    tableCellStyle: TextStyle? = null,
 ) {
     Row(
         modifier = Modifier
@@ -3568,7 +3634,7 @@ private fun RenderQuoteNested(
         )
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
-            node.children.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
+            node.children.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor, tableCellStyle) }
         }
         Spacer(Modifier.width(8.dp))
         Box(
@@ -3589,16 +3655,21 @@ private fun RenderTableNested(
     quoteBackgroundColor: Color,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp).then(editor.geometry.modifier(node.id))) {
-        node.rows.forEach { row ->
+        node.rows.forEachIndexed { rowIndex, row ->
             Row(modifier = Modifier.fillMaxWidth()) {
-                row.cells.forEach { cell ->
+                row.cells.forEachIndexed { columnIndex, cell ->
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .border(1.dp, MethodeEditorDefaults.listMarkerColor)
                             .padding(4.dp),
                     ) {
-                        cell.blocks.forEach { child -> RenderNestedNode(child, state, editor, editable, quoteBackgroundColor) }
+                        cell.blocks.forEach { child ->
+                            RenderNestedNode(
+                                child, state, editor, editable, quoteBackgroundColor,
+                                tableCellTextStyle(node, rowIndex, columnIndex),
+                            )
+                        }
                     }
                 }
             }
@@ -3606,8 +3677,17 @@ private fun RenderTableNested(
     }
 }
 
+private fun tableCellTextStyle(table: TableNode, row: Int, column: Int): TextStyle = TextStyle(
+    fontWeight = if (table.hasHeader && row == 0) FontWeight.Bold else null,
+    textAlign = when (table.alignments.getOrElse(column) { TableColumnAlignment.LEFT }) {
+        TableColumnAlignment.LEFT -> TextAlign.Left
+        TableColumnAlignment.CENTER -> TextAlign.Center
+        TableColumnAlignment.RIGHT -> TextAlign.Right
+    },
+)
+
 @Composable
-private fun RenderTodoNested(node: TodoNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean) {
+private fun RenderTodoNested(node: TodoNode, state: MethodeEditorBlockState, editor: MethodeEditorState, editable: Boolean, tableCellStyle: TextStyle? = null) {
     Row {
         BasicText(
             if (node.checked) "☑" else "☐",
@@ -3615,7 +3695,7 @@ private fun RenderTodoNested(node: TodoNode, state: MethodeEditorBlockState, edi
                 .padding(end = 8.dp)
                 .clickable(enabled = editable) { editor.dispatch(EditorCommand.ToggleTodo(node.id)) },
         )
-        RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default, "Todo")
+        RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default.merge(tableCellStyle ?: TextStyle.Default), "Todo")
     }
 }
 
@@ -3626,6 +3706,7 @@ private fun RenderToggleNested(
     editor: MethodeEditorState,
     editable: Boolean,
     quoteBackgroundColor: Color,
+    tableCellStyle: TextStyle? = null,
 ) {
     Column {
         Row {
@@ -3635,9 +3716,9 @@ private fun RenderToggleNested(
                     .padding(end = 8.dp)
                     .clickable(enabled = editable) { editor.dispatch(EditorCommand.ToggleToggle(node.id)) },
             )
-            RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default, "Toggle")
+            RenderInlineBlock(node, node.content, state, editor, editable, TextStyle.Default.merge(tableCellStyle ?: TextStyle.Default), "Toggle")
         }
-        if (node.expanded) node.children.forEach { RenderNestedNode(it, state, editor, editable, quoteBackgroundColor) }
+        if (node.expanded) node.children.forEach { RenderNestedNode(it, state, editor, editable, quoteBackgroundColor, tableCellStyle) }
     }
 }
 
@@ -3650,6 +3731,7 @@ private fun RenderNestedList(
     quoteBackgroundColor: Color,
     ordered: Boolean,
     start: Int,
+    tableCellStyle: TextStyle? = null,
 ) {
     val items = when (block) {
         is BulletListNode -> block.items
@@ -3661,7 +3743,7 @@ private fun RenderNestedList(
             Row {
                 BasicText(if (ordered) "${start + index}." else "•")
                 Spacer(Modifier.width(8.dp))
-                Column { item.content.forEach { RenderNestedNode(it, state, editor, editable, quoteBackgroundColor) } }
+                Column { item.content.forEach { RenderNestedNode(it, state, editor, editable, quoteBackgroundColor, tableCellStyle) } }
             }
         }
     }

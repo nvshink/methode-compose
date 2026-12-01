@@ -11,7 +11,13 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.ImeAction
-import platform.UIKit.UIKeyboardType
+import platform.UIKit.UIKeyboardTypeASCIICapable
+import platform.UIKit.UIKeyboardTypeDecimalPad
+import platform.UIKit.UIKeyboardTypeDefault
+import platform.UIKit.UIKeyboardTypeEmailAddress
+import platform.UIKit.UIKeyboardTypeNumberPad
+import platform.UIKit.UIKeyboardTypePhonePad
+import platform.UIKit.UIKeyboardTypeURL
 import platform.UIKit.UIReturnKeyType
 import platform.UIKit.UITextAutocorrectionType
 import platform.UIKit.UITextAutocapitalizationType
@@ -237,13 +243,13 @@ internal actual fun NativeDocumentInputBridge(state: NativeDocumentInputState, m
             update = { view ->
                 state.imeOptions?.let { options ->
                     view.keyboardType = when (options.keyboardType) {
-                        KeyboardType.Number, KeyboardType.NumberPassword -> UIKeyboardType.UIKeyboardTypeNumberPad
-                        KeyboardType.Decimal -> UIKeyboardType.UIKeyboardTypeDecimalPad
-                        KeyboardType.Phone -> UIKeyboardType.UIKeyboardTypePhonePad
-                        KeyboardType.Email -> UIKeyboardType.UIKeyboardTypeEmailAddress
-                        KeyboardType.Uri -> UIKeyboardType.UIKeyboardTypeURL
-                        KeyboardType.Ascii -> UIKeyboardType.UIKeyboardTypeASCIICapable
-                        else -> UIKeyboardType.UIKeyboardTypeDefault
+                        KeyboardType.Number, KeyboardType.NumberPassword -> UIKeyboardTypeNumberPad
+                        KeyboardType.Decimal -> UIKeyboardTypeDecimalPad
+                        KeyboardType.Phone -> UIKeyboardTypePhonePad
+                        KeyboardType.Email -> UIKeyboardTypeEmailAddress
+                        KeyboardType.Uri -> UIKeyboardTypeURL
+                        KeyboardType.Ascii -> UIKeyboardTypeASCIICapable
+                        else -> UIKeyboardTypeDefault
                     }
                     view.returnKeyType = when (options.imeAction) {
                         ImeAction.Done -> UIReturnKeyType.UIReturnKeyDone

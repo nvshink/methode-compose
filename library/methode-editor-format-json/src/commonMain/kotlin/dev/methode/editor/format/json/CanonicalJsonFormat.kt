@@ -38,6 +38,7 @@ import dev.methode.editor.core.RichTextSchemas
 import dev.methode.editor.core.SchemaRef
 import dev.methode.editor.core.TextNode
 import dev.methode.editor.core.TableCell
+import dev.methode.editor.core.TableColumnAlignment
 import dev.methode.editor.core.TableNode
 import dev.methode.editor.core.TableRow
 import dev.methode.editor.core.TodoNode
@@ -268,12 +269,25 @@ public object CanonicalJsonFormat : ClipboardCodec {
                     decodeBlock(child.asObject("$path.children[$index]"), "$path.children[$index]") as dev.methode.editor.core.BlockNode
                 },
             )
-            "core:table" -> TableNode(
-                json.requiredNodeId(path),
-                json.requiredArray("rows", path).mapIndexed { index, row ->
+            "core:table" -> run {
+                val rows = json.requiredArray("rows", path).mapIndexed { index, row ->
                     decodeTableRow(row.asObject("$path.rows[$index]"), "$path.rows[$index]")
-                },
-            )
+                }
+                val alignments = json["alignments"]?.asArray("$path.alignments")?.mapIndexed { index, value ->
+                    val primitive = value.asPrimitive("$path.alignments[$index]")
+                    if (!primitive.isString) fail(DiagnosticCode.INVALID_FIELD, "Table alignment must be a string.", "$path.alignments[$index]")
+                    when (primitive.content.uppercase()) {
+                        "CENTER" -> TableColumnAlignment.CENTER
+                        "RIGHT" -> TableColumnAlignment.RIGHT
+                        "LEFT" -> TableColumnAlignment.LEFT
+                        else -> fail(DiagnosticCode.INVALID_FIELD, "Unknown table column alignment.", "$path.alignments[$index]")
+                    }
+                }.orEmpty()
+                if (json["alignments"] != null && alignments.size != (rows.maxOfOrNull { it.cells.size } ?: 0)) {
+                    fail(DiagnosticCode.INVALID_FIELD, "Table alignment count must match its column count.", "$path.alignments")
+                }
+                TableNode(json.requiredNodeId(path), rows, json.optionalBoolean("hasHeader", path) ?: false, alignments)
+            }
             "core:divider" -> DividerNode(json.requiredNodeId(path))
             "core:bullet-list" -> BulletListNode(
                 json.requiredNodeId(path),
@@ -455,6 +469,10 @@ public object CanonicalJsonFormat : ClipboardCodec {
         is TableNode -> buildJsonObject {
             put("type", "core:table")
             put("id", node.id.value)
+            if (node.hasHeader) put("hasHeader", true)
+            if (node.alignments.any { it != TableColumnAlignment.LEFT }) {
+                putJsonArray("alignments") { node.alignments.forEach { add(JsonPrimitive(it.name.lowercase())) } }
+            }
             putJsonArray("rows") { node.rows.forEach { add(nodeElement(it)) } }
         }
         is TableRow -> buildJsonObject {

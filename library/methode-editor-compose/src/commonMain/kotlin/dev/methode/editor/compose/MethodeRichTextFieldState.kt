@@ -15,6 +15,10 @@ public annotation class ExperimentalMethodeRichTextApi
 @ExperimentalMethodeRichTextApi
 @Stable
 public class MethodeRichTextFieldState internal constructor(internal val shared: SingleHostTextFieldState) {
+    /** Input shortcut mode; changing it preserves the current session. */
+    public var syntaxMode: EditorSyntaxMode
+        get() = shared.controller.syntaxMode
+        set(value) { shared.controller.syntaxMode = value }
     private var transientValue by mutableStateOf<TextFieldValue?>(null)
     private var transientRevision: Long = -1
 
@@ -109,6 +113,7 @@ public fun rememberMethodeRichTextFieldState(
     initialContent: List<RichTextNode> = emptyList(),
     chips: List<ChipDefinition> = emptyList(),
     clipboardCodec: ClipboardCodec? = CanonicalJsonFormat,
+    markdownAutoformatEnabled: Boolean = true,
 ): MethodeRichTextFieldState {
     val document = remember {
         require(initialContent.all { it is TextNode || it is ChipNode }) { "Only text and chips are supported." }
@@ -117,8 +122,8 @@ public fun rememberMethodeRichTextFieldState(
     val session = remember(document) {
         EditorSession.create(document, selection = EditorSelection.Text(TextPosition(basicTextHostId, 0), TextPosition(basicTextHostId, 0)))
     }
-    val shared = remember(session, chips, clipboardCodec) {
-        SingleHostTextFieldState(EditorTextController(session, singleHost = true), chips, clipboardCodec)
+    val shared = remember(session, chips, clipboardCodec, markdownAutoformatEnabled) {
+        SingleHostTextFieldState(EditorTextController(session, singleHost = true, markdownAutoformatEnabled = markdownAutoformatEnabled), chips, clipboardCodec)
     }
     DisposableEffect(shared) { onDispose(shared::dispose) }
     return remember(shared) { MethodeRichTextFieldState(shared) }

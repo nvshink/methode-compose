@@ -218,7 +218,7 @@ class CanonicalJsonFormatTest {
         val encoded = CanonicalJsonFormat.encode(document, schema = schema)
         assertTrue(encoded.contains("\"editorRole\":\"text-block\""))
         assertTrue(encoded.contains("\"attributes\":{\"a\":\"first\",\"z\":\"last\"}"))
-        val decoded = CanonicalJsonFormat.decode(encoded, schema = schema)
+        val decoded = CanonicalJsonFormat.decode(encoded, limits = JsonFormatLimits(), schema = schema)
         assertTrue(decoded.isSuccess, decoded.diagnostics.joinToString())
         assertEquals(document, decoded.getOrThrow())
         assertEquals(encoded, CanonicalJsonFormat.encode(decoded.getOrThrow(), schema = schema))

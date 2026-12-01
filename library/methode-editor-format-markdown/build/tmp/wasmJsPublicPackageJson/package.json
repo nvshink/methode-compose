@@ -1,0 +1,10 @@
+{
+  "name": "methode-compose-library-methode-editor-format-markdown",
+  "version": "0.1.0-preview",
+  "main": "methode-compose-library-methode-editor-format-markdown.mjs",
+  "devDependencies": {},
+  "dependencies": {},
+  "peerDependencies": {},
+  "optionalDependencies": {},
+  "bundledDependencies": []
+}

@@ -1,0 +1,47 @@
+[
+  {
+    "moduleId": {
+      "groupAndName": {
+        "group": "dev.methode",
+        "name": "methode-editor-core"
+      },
+      "componentId": {
+        "type": "project",
+        "projectPath": ":library:methode-editor-core",
+        "buildPath": ":"
+      }
+    },
+    "file": "C:\\Users\\lodle\\Documents\\Projects\\methode-compose\\library\\methode-editor-core\\build\\classes\\kotlin\\metadata\\commonMain",
+    "sourceSetName": "commonMain"
+  },
+  {
+    "moduleId": {
+      "groupAndName": {
+        "group": "org.jetbrains.kotlin",
+        "name": "kotlin-stdlib"
+      },
+      "componentId": {
+        "type": "module",
+        "group": "org.jetbrains.kotlin",
+        "name": "kotlin-stdlib"
+      }
+    },
+    "file": "C:\\Users\\lodle\\Documents\\Projects\\methode-compose\\library\\methode-editor-format-markdown\\build\\kotlinTransformedMetadataLibraries\\commonMain\\org.jetbrains.kotlin-kotlin-stdlib-2.4.0-commonMain-pEpArg.klib",
+    "sourceSetName": "commonMain"
+  },
+  {
+    "moduleId": {
+      "groupAndName": {
+        "group": "org.jetbrains",
+        "name": "markdown"
+      },
+      "componentId": {
+        "type": "module",
+        "group": "org.jetbrains",
+        "name": "markdown"
+      }
+    },
+    "file": "C:\\Users\\lodle\\Documents\\Projects\\methode-compose\\library\\methode-editor-format-markdown\\build\\kotlinTransformedMetadataLibraries\\commonMain\\org.jetbrains-markdown-0.7.5-commonMain-QUd4Hg.klib",
+    "sourceSetName": "commonMain"
+  }
+]

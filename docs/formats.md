@@ -71,6 +71,7 @@ The public runtime does not read the prototype's legacy JSON. If production docu
 
 - `format-json`: canonical parsing and serialization, migrations and unknown-data preservation.
 - `format-text`: plain-text import/export and atomic fallback contract.
+- `format-markdown`: schema-validated CommonMark/GFM conversion with explicit loss diagnostics.
 - The internal clipboard fragment uses a versioned canonical subset.
 
 Plain-text projection is explicit: blocks are separated by one LF without a trailing newline; headings receive `#` according to level; bullet lists use `- `, ordered lists use `${start}. `; nested content is indented by two spaces; marks are not serialized. Quotes use `> ` for each block and tables use pipe-separated rows; a `|` inside cell content is escaped as `\\|`. Schema-declared editable extension blocks contribute inline text, but their attributes and custom marks are omitted.

@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import dev.methode.editor.compose.MethodeBasicTextField
 import dev.methode.editor.compose.MethodeEditorClipboardAdapter
 import dev.methode.editor.compose.MethodeEditorClipboardContent
+import dev.methode.editor.compose.MethodeEditorFragment
 import dev.methode.editor.compose.MethodeEditorState
 import dev.methode.editor.compose.MethodeTextField
 import dev.methode.editor.compose.rememberMethodeBasicTextFieldState
@@ -89,6 +90,7 @@ import dev.methode.editor.core.DividerNode
 import dev.methode.editor.core.DispatchResult
 import dev.methode.editor.core.EditorCommand
 import dev.methode.editor.core.EditorSelection
+import dev.methode.editor.core.EditorSyntaxMode
 import dev.methode.editor.core.DocumentPoint
 import dev.methode.editor.core.DocumentTextIndex
 import dev.methode.editor.core.HeadingNode
@@ -113,6 +115,7 @@ import dev.methode.editor.core.TypeId
 import dev.methode.editor.core.headingTree
 import dev.methode.editor.core.textHosts
 import dev.methode.editor.format.json.CanonicalJsonFormat
+import dev.methode.editor.format.markdown.MarkdownFormat
 import dev.methode.editor.format.text.PlainTextFormat
 
 private enum class SurfaceTab(val title: String) {
@@ -156,6 +159,7 @@ fun App() {
     var displayMode by remember { mutableStateOf(DisplayMode.EDITOR) }
     var generation by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf("Document opened") }
+    var syntaxMode by remember { mutableStateOf(EditorSyntaxMode.MARKDOWN) }
     val systemClipboard = rememberSampleSystemClipboard()
     val richClipboard = rememberMethodeClipboardAdapter()
     val platformClipboard = remember(systemClipboard, richClipboard) { SampleClipboardAdapter(systemClipboard, richClipboard) }
@@ -178,6 +182,9 @@ fun App() {
     val richState = key(generation) {
         dev.methode.editor.compose.rememberMethodeRichTextFieldState(initialContent = richTextSampleContent())
     }
+    documentState.syntaxMode = syntaxMode
+    basicState.syntaxMode = syntaxMode
+    richState.syntaxMode = syntaxMode
 
     DisposableEffect(documentState.editor, platformClipboard, richClipboard) {
         documentState.editor.setClipboardAdapter(if (richClipboard != null) platformClipboard else null)
@@ -243,6 +250,41 @@ fun App() {
         else {
             val result = if (tab == SurfaceTab.DOCUMENT) documentState.editor.paste(content) else basicState.paste(content)
             status = if (result is dev.methode.editor.core.DispatchResult.Applied) "Pasted content" else "Paste rejected"
+        }
+    }
+
+    fun pasteMarkdown() {
+        val before = documentState.editor.snapshot
+        val requestedGeneration = generation
+        val complete: (MethodeEditorClipboardContent?) -> Unit = { content ->
+            if (content == null) {
+                status = "Clipboard unavailable"
+            } else if (tab != SurfaceTab.DOCUMENT || generation != requestedGeneration || documentState.editor.snapshot != before) {
+                status = "Paste cancelled because the selection changed"
+            } else {
+                val result = MarkdownFormat.decode(content.plainText, documentState.editor.document.id, documentState.editor.session.compiledSchema)
+                val fragment = result.document
+                val inserted = fragment?.let {
+                    documentState.editor.paste(MethodeEditorClipboardContent(plainText = content.plainText, fragment = MethodeEditorFragment(it.blocks)))
+                }
+                status = (if (inserted is DispatchResult.Applied) "Markdown inserted" else "Markdown insertion failed") +
+                    result.diagnostics.joinToString(separator = "; ", prefix = if (result.diagnostics.isEmpty()) "" else ": ") { it.message }
+            }
+        }
+        if (richClipboard == null) readSampleAsyncClipboard(complete)
+        else complete(runCatching { systemClipboard.readText()?.let { MethodeEditorClipboardContent(plainText = it) } }.getOrNull())
+    }
+
+    fun copyMarkdown() {
+        val result = MarkdownFormat.encode(documentState.editor.document, documentState.editor.session.compiledSchema)
+        val markdown = result.markdown
+        val details = result.diagnostics.joinToString(separator = "; ", prefix = if (result.diagnostics.isEmpty()) "" else ": ") { it.message }
+        if (markdown == null) status = "Markdown export failed$details"
+        else if (richClipboard == null) writeSampleAsyncClipboard(MethodeEditorClipboardContent(plainText = markdown)) { success ->
+            status = (if (success) "Document copied as Markdown" else "Clipboard unavailable") + details
+        } else {
+            val success = runCatching { systemClipboard.writeText(markdown) }.isSuccess
+            status = (if (success) "Document copied as Markdown" else "Clipboard unavailable") + details
         }
     }
 
@@ -347,6 +389,15 @@ fun App() {
                     PrimaryTabRow(selectedTabIndex = tab.ordinal) {
                         SurfaceTab.entries.forEach { item ->
                             Tab(selected = item == tab, onClick = { tab = item }, text = { Text(item.title) })
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        TextButton(onClick = {
+                            syntaxMode = if (syntaxMode == EditorSyntaxMode.MARKDOWN) EditorSyntaxMode.DISABLED else EditorSyntaxMode.MARKDOWN
+                        }) { Text("Syntax: ${syntaxMode.name}") }
+                        if (tab == SurfaceTab.DOCUMENT) {
+                            TextButton(onClick = ::pasteMarkdown) { Text("Paste Markdown") }
+                            TextButton(onClick = ::copyMarkdown) { Text("Copy document as Markdown") }
                         }
                     }
                     if (displayMode == DisplayMode.EDITOR && tab != SurfaceTab.RICH) {

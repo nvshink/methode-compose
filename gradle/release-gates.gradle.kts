@@ -9,6 +9,7 @@ val publishedEditorModules = listOf(
     ":library:methode-editor-compose",
     ":library:methode-editor-format-json",
     ":library:methode-editor-format-text",
+    ":library:methode-editor-format-markdown",
 )
 
 publishedEditorModules.forEach { modulePath ->

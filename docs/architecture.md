@@ -42,7 +42,7 @@ library/
 ├── methode-editor-compose
 ├── methode-editor-format-json
 ├── methode-editor-format-text
-├── methode-editor-format-markdown      # planned v0.2
+├── methode-editor-format-markdown      # CommonMark and GFM adapter
 ├── methode-editor-format-html          # planned v0.2
 ├── methode-editor-collaboration-core   # planned v0.4
 └── methode-editor-testing
